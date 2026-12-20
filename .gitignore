@@ -1,0 +1,9 @@
+# Личные профили и экспорт проектов (могут содержать UUID/пароли VPN)
+profiles/
+*.workspace.json
+vmforge-project*.json
+vmforge-install.sh
+vmforge-*.zip
+vmforge-profile*.json
+Thumbs.db
+.DS_Store

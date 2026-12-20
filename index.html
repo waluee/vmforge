@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VMForge — изолированные тестовые ВМ для Proxmox</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="3" y="5" width="26" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 27h14M16 23v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 14l4 3 8-7" fill="none" stroke="var(--acc)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <b>VMForge</b><span class="sub">Proxmox · KVM · xray VLESS</span>
+  </div>
+  <div class="top-actions">
+    <span id="saved" class="saved">Сохранено в браузере</span>
+    <button id="btn-import" type="button">Импорт…</button>
+    <button id="btn-export" type="button">Экспорт проекта…</button>
+    <button id="btn-new" type="button" class="ghost">Новый проект</button>
+  </div>
+</header>
+<div class="layout">
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+<div id="modal-root"></div>
+<div id="toast"></div>
+<input type="file" id="file-input" accept=".json,application/json" multiple hidden>
+
+<script src="js/data.js"></script>
+<script src="js/model.js"></script>
+<script src="js/templates.js"></script>
+<script src="js/gen.js"></script>
+<script src="js/zip.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
