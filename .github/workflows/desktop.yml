@@ -42,7 +42,10 @@ jobs:
           Copy-Item "$env:ProgramFiles\7-Zip\License.txt" installer/tools/7z-License.txt
           # Fedora не публикует SHA256 самого ISO: скачиваем закреплённую версию и вшиваем хэш в установщик
           $vurl = (Select-String -Path installer/vmforge.iss -Pattern '#define VirtioUrl "([^"]+)"').Matches[0].Groups[1].Value
-          Invoke-WebRequest $vurl -OutFile "$env:RUNNER_TEMP\virtio-win.iso"
+          # не Invoke-WebRequest: на его User-Agent «Mozilla…» fedorapeople отдаёт HTML-заглушку
+          curl.exe -fsSL -A VMForge-CI -o "$env:RUNNER_TEMP\virtio-win.iso" $vurl
+          if ($LASTEXITCODE -ne 0) { throw "virtio-win: curl $LASTEXITCODE" }
+          if ((Get-Item "$env:RUNNER_TEMP\virtio-win.iso").Length -lt 500MB) { throw 'virtio-win: скачан не ISO' }
           $vsha = (Get-FileHash "$env:RUNNER_TEMP\virtio-win.iso" -Algorithm SHA256).Hash.ToLower()
           "virtio-win: $vurl`nSHA256 $vsha ({0:N0} байт)" -f (Get-Item "$env:RUNNER_TEMP\virtio-win.iso").Length
           Remove-Item "$env:RUNNER_TEMP\virtio-win.iso"
