@@ -109,6 +109,5 @@ jobs:
         run: |
           $setup = (Get-ChildItem dist-installer/VMForge-Setup-*.exe | Select-Object -First 1).FullName
           Copy-Item desktop/publish/VMForge.exe VMForge-portable.exe
-          Copy-Item dist/vmforge.html vmforge.html
           $notes = if (Test-Path .github/release-notes.md) { @('--notes-file', '.github/release-notes.md') } else { @('--generate-notes') }
-          gh release create "${{ github.ref_name }}" $setup VMForge-portable.exe vmforge.html --title "VMForge ${{ github.ref_name }}" @notes
+          gh release create "${{ github.ref_name }}" $setup VMForge-portable.exe --title "VMForge ${{ github.ref_name }}" @notes

@@ -14,12 +14,12 @@
     </div>
     <div class="top-actions">
       <span id="server" class="server"></span>
-      <button id="btn-editor" type="button" title="Создание и правка пресетов, импорт и экспорт">✎ Редактор пресетов</button>
+      <button id="btn-editor" type="button" title="Профили, сеть, VPN и параметры образа; импорт и экспорт">✎ Редактор профилей</button>
       <button id="btn-settings" type="button" title="QEMU, библиотека, экран, буфер обмена, файлы">⚙ Настройки</button>
     </div>
   </header>
   <main id="main"></main>
-  <div id="drop" hidden><div>Отпустите, чтобы импортировать пресеты (.json)</div></div>
+  <div id="drop" hidden><div>Отпустите, чтобы импортировать профили и настройки (.json)</div></div>
   <div id="toast"></div>
   <input type="file" id="file" accept=".json,application/json" multiple hidden>
   <script src="/bridge.js"></script>
@@ -28,6 +28,7 @@
   <script src="/editor/js/templates.js"></script>
   <script src="/editor/js/gen.js"></script>
   <script src="/editor/js/local.js"></script>
+  <script src="/editor/js/io.js"></script>
   <script src="/home.js"></script>
 </body>
 </html>

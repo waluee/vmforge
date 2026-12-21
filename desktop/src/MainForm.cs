@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -16,7 +16,6 @@ public sealed class MainForm : Form
     readonly Uploader uploader;
     readonly WebView2 web;
     CoreWebView2Environment env;
-    EditorForm editor;
 
     string consoleVm;
     bool fullscreen;
@@ -251,6 +250,17 @@ public sealed class MainForm : Form
 
             case "openExternal": WebHost.OpenExternal(Arg(a, "url")); return null;
             case "openEditor": OpenEditor(Arg(a, "hash")); return null;
+            case "home":
+                if (!IsConsole) web.CoreWebView2.Navigate(WebHost.AppOrigin + "/home.html");
+                return null;
+            case "isoInfo": { var p = Arg(a, "path"); return await Task.Run(() => IsoInfo.Read(p)); }
+            case "diskSpace": return Storage.Info(Arg(a, "path"));
+            case "newKey": return VmPack.NewKey();
+            case "vmExport": return await ExportVm(a);
+            case "vmPackInfo":
+                try { return VmPack.Info(Arg(a, "file"), Arg(a, "key")).ToJsonString(); }
+                catch (VmfException e) when (e.Message == "NEED_KEY") { return "{\"needKey\":true}"; }
+            case "vmImport": return await ImportVm(a);
 
             case "pickFile":
             {
@@ -524,16 +534,63 @@ public sealed class MainForm : Form
         finally { uploading = false; }
     }
 
-    /* ======================================================== редактор пресетов */
+    /* ======================================================== редактор профилей — в этом же окне */
 
     void OpenEditor(string hash)
     {
         hash = string.IsNullOrEmpty(hash) ? "" : (hash.StartsWith('#') ? hash : "#" + hash);
-        if (editor == null || editor.IsDisposed)
+        if (IsConsole) throw new VmfException("Сначала вернитесь к списку машин");
+        web.CoreWebView2.Navigate(WebHost.AppOrigin + "/editor/index.html" + hash);
+    }
+
+    /* ======================================================== перенос машины целиком */
+
+    async Task<object> ExportVm(JsonElement a)
+    {
+        var r = engine.Get(Arg(a, "id"));
+        if (engine.IsRunning(r.Id)) throw new VmfException("Сначала выключите машину");
+        var file = Arg(a, "file");
+        if (string.IsNullOrEmpty(file))
+        using (var dlg = new SaveFileDialog { Title = "Экспорт машины", Filter = "Машина VMForge (*.vmfpack)|*.vmfpack", FileName = string.Concat(r.Name.Split(Path.GetInvalidFileNameChars())) + ".vmfpack" })
         {
-            editor = new EditorForm(env, S, hash);
-            editor.Show();
+            if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+            file = dlg.FileName;
         }
-        else editor.Open(hash);
+        var key = Arg(a, "key");
+        var ws = a.TryGetProperty("workspace", out var w) && w.ValueKind == JsonValueKind.Object ? System.Text.Json.Nodes.JsonNode.Parse(w.GetRawText()) : null;
+        var jid = "export-" + r.Id;
+        var title = $"Экспорт «{r.Name}»";
+        Event("job", new { id = jid, title, done = 0L, total = 1L });
+        try
+        {
+            await VmPack.Export(engine, S, r.Id, file, key, ws, (d, t) => BeginInvoke(() => Event("job", new { id = jid, title, done = d, total = t })));
+            Event("job", new { id = jid, title, finished = true });
+        }
+        catch (Exception e)
+        {
+            Event("job", new { id = jid, title, finished = true, error = e.Message });
+            throw;
+        }
+        return new { file, bytes = new FileInfo(file).Length };
+    }
+
+    async Task<object> ImportVm(JsonElement a)
+    {
+        var file = Arg(a, "file");
+        var jid = "import-" + Path.GetFileName(file);
+        var title = $"Импорт «{Path.GetFileNameWithoutExtension(file)}»";
+        Event("job", new { id = jid, title, done = 0L, total = 1L });
+        try
+        {
+            var r = await VmPack.Import(engine, S, file, Arg(a, "key"), Arg(a, "diskDir"),
+                (d, t) => BeginInvoke(() => Event("job", new { id = jid, title, done = d, total = t })), n => BeginInvoke(() => Event(n)));
+            Event("job", new { id = jid, title, finished = true });
+            return engine.View(r);
+        }
+        catch (Exception e)
+        {
+            Event("job", new { id = jid, title, finished = true, error = e.Message });
+            throw;
+        }
     }
 }

@@ -3,7 +3,7 @@
 # Запуск из корня репозитория:  powershell -ExecutionPolicy Bypass -File .\desktop\publish.ps1
 param([string]$Out = (Join-Path $PSScriptRoot 'publish'))
 $ErrorActionPreference = 'Stop'
-# Сначала обновляем встроенный редактор (js/templates.js, dist/vmforge.html).
+# Сначала обновляем встроенный редактор (js/templates.js).
 & (Join-Path $PSScriptRoot '..\build.ps1')
 $proj = Join-Path $PSScriptRoot 'VMForge.Desktop.csproj'
 dotnet publish $proj -c Release -r win-x64 --self-contained `

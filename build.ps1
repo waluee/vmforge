@@ -1,6 +1,5 @@
 ﻿# VMForge — сборка.
-#  1) Упаковывает templates\* в js\templates.js (нужно после правки шаблонов).
-#  2) Собирает dist\vmforge.html — один самодостаточный файл со всем внутри.
+#  Упаковывает templates\* в js\templates.js (нужно после правки шаблонов).
 # Запуск: powershell -ExecutionPolicy Bypass -File build.ps1
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -35,15 +34,3 @@ Get-ChildItem (Join-Path $root 'templates') -File | Sort-Object Name | ForEach-O
 $lines += '};'
 [IO.File]::WriteAllText((Join-Path $root 'js\templates.js'), ($lines -join "`n") + "`n", $utf8)
 Write-Host 'js\templates.js обновлён'
-
-# Самодостаточный HTML
-$html = [IO.File]::ReadAllText((Join-Path $root 'index.html'), $utf8)
-$html = [regex]::Replace($html, '<link rel="stylesheet" href="([^"]+)">', {
-  param($m) "<style>`n" + [IO.File]::ReadAllText((Join-Path $root $m.Groups[1].Value), $utf8) + "`n</style>"
-})
-$html = [regex]::Replace($html, '<script src="([^"]+)"></script>', {
-  param($m) "<script>`n" + [IO.File]::ReadAllText((Join-Path $root $m.Groups[1].Value), $utf8) + "`n</script>"
-})
-New-Item (Join-Path $root 'dist') -ItemType Directory -Force | Out-Null
-[IO.File]::WriteAllText((Join-Path $root 'dist\vmforge.html'), $html, $utf8)
-Write-Host 'dist\vmforge.html собран'

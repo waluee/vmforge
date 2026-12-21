@@ -38,9 +38,10 @@ public sealed class VmRecord
     public string Virtio { get; set; }
     public string Net { get; set; }                       // gw | nat | none
     public int DiskSize { get; set; }
+    public string DiskDir { get; set; }                   // своя папка для диска; пусто — папка машины в библиотеке
 
     [JsonIgnore] public string DirPath { get; set; }
-    [JsonIgnore] public string Disk => Path.Combine(DirPath, "disk.qcow2");
+    [JsonIgnore] public string Disk => string.IsNullOrWhiteSpace(DiskDir) ? Path.Combine(DirPath, "disk.qcow2") : Path.Combine(DiskDir, Id + ".qcow2");
     [JsonIgnore] public string Vars => Path.Combine(DirPath, "uefi-vars.fd");
     [JsonIgnore] public string CfgDir => Path.Combine(DirPath, Kind == "template" ? "vmftools" : "vmforge");
     [JsonIgnore] public string RunFile => Path.Combine(DirPath, "run.json");

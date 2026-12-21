@@ -1,4 +1,4 @@
-# VMForge — профиль @@NAME@@ (VMID @@VMID@@), сгенерирован @@DATE@@.
+﻿# VMForge — профиль @@NAME@@, сгенерирован @@DATE@@.
 # -Phase system : выполняется из Unattend.xml на этапе specialize от имени SYSTEM
 # -Phase user   : выполняется при первом входе пользователя
 # Повторный запуск вручную (от администратора): D:\profile.ps1 -Phase system

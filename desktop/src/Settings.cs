@@ -23,7 +23,6 @@ public sealed class Settings
     public DateTime LastWhen { get; set; }
     public int[] Bounds { get; set; }
     public bool Maximized { get; set; }
-    public int[] EditorBounds { get; set; }
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VMForge");
     static string FilePath => Path.Combine(Dir, "settings.json");

@@ -22,12 +22,9 @@ const R = {
 };
 
 /* ---------- утилиты ---------- */
-// Внутри VMForge Desktop (локальные ВМ на QEMU) часть полей Proxmox не нужна и скрывается (only: 'pve' | 'local')
-const VMF_LOCAL = typeof window !== 'undefined' && !!(window.chrome && window.chrome.webview);
-const fieldOn = f => !f.only || (f.only === 'local') === VMF_LOCAL;
-const fLabel = f => (VMF_LOCAL && f.ll) || f.l;
-const fHint = f => (VMF_LOCAL && f.hl) || f.h;
-const gTitle = f => VMF_LOCAL && f.gl !== undefined ? f.gl : f.g;
+const fLabel = f => f.l;
+const fHint = f => f.h;
+const gTitle = f => f.g;
 const isSet = v => v !== undefined && v !== null && v !== '';
 const clone = o => JSON.parse(JSON.stringify(o));
 const presetOf = key => HW_PRESETS[key] || HW_PRESETS['dell-optiplex-7090'];
@@ -61,41 +58,23 @@ function makeSeed(presetKey) {
 */
 
 const HOST_FIELDS = [
-  { g: 'Proxmox-хост', gl: '' },
-  { k: 'node', only: 'pve', l: 'Имя узла', t: 'text', d: '$(hostname)', h: 'Оставьте как есть — узел определится автоматически при запуске установщика.' },
-  { k: 'hostCpu', only: 'pve', l: 'Процессор хоста', t: 'sel', d: 'intel', opts: [['intel', 'Intel'], ['amd', 'AMD']], h: 'Нужен, чтобы предупредить о несовпадении производителя CPU в профиле: CPUID-вендор подменить нельзя.' },
-  { k: 'vmStorage', only: 'pve', l: 'Хранилище дисков ВМ', t: 'text', d: 'local-lvm', h: 'lvm-thin или zfs: связанные клоны там создаются мгновенно.' },
-  { k: 'isoStorage', only: 'pve', l: 'Хранилище ISO/шаблонов', t: 'text', d: 'local', h: 'Хранилище типа dir с content iso,vztmpl,snippets.' },
-  { k: 'snippetStorage', only: 'pve', l: 'Хранилище snippets', t: 'text', d: ctx => ctx.H('isoStorage'), h: 'Для hook-скрипта изоляции ВМ друг от друга.' },
-
-  { g: 'Изолированная сеть (мост для VPN)', gl: 'Изолированная сеть ВМ' },
-  { k: 'uplink', only: 'pve', l: 'Внешний мост (интернет)', t: 'text', d: 'vmbr0', h: 'Мост, через который шлюз ходит к VPN-серверу.' },
-  { k: 'bridge', only: 'pve', l: 'Изолированный мост', t: 'text', d: 'vmbr9', val: v => /^vmbr\d+$/.test(v) ? null : 'Формат vmbrN', h: 'Создаётся без физических портов и без IP на хосте. Единственный выход из него — шлюз.' },
+  
+  { g: 'Изолированная сеть ВМ' },
   { k: 'subnet', l: 'Подсеть /24', t: 'text', d: '10.77.0', val: v => /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v) ? null : 'Три октета, например 10.77.0', h: 'Внутренняя сеть тестовых машин.' },
   { k: 'dhcpFrom', l: 'Динамический DHCP с', t: 'num', d: 200, h: 'Машины без профиля получают адреса из этого диапазона.' },
   { k: 'dhcpTo', l: 'по', t: 'num', d: 250 },
   { k: 'guestDns', l: 'DNS для гостей', t: 'text', d: '1.1.1.1,8.8.8.8', h: 'Запросы к ним тоже уходят через VLESS — утечки DNS нет.' },
-  { k: 'isolateGuests', l: 'Изолировать ВМ друг от друга', t: 'chk', d: true, hl: 'Машины видят только шлюз, но не друг друга (коммутатор программы не пересылает кадры между ВМ).', h: 'Включает port isolation на мосту: машины видят только шлюз.' },
+  { k: 'isolateGuests', l: 'Изолировать ВМ друг от друга', t: 'chk', d: true, h: 'Машины видят только шлюз, но не друг друга (коммутатор программы не пересылает кадры между ВМ).' },
 
-  { g: 'Шлюз (LXC-контейнер с xray)', gl: 'VPN-шлюз (небольшая Linux-ВМ с xray)' },
-  { k: 'gwId', only: 'pve', l: 'ID контейнера', t: 'num', d: 900 },
-  { k: 'gwName', only: 'pve', l: 'Имя', t: 'text', d: 'vmforge-gw' },
+  { g: 'VPN-шлюз (небольшая Linux-ВМ с xray)' },
   { k: 'gwIp', l: 'IP во внутренней сети', t: 'text', d: ctx => ctx.H('subnet') + '.1' },
-  { k: 'gwWan', only: 'pve', l: 'IP на внешнем мосту', t: 'text', d: 'dhcp', h: 'dhcp или статика в виде 192.168.1.50/24' },
-  { k: 'gwWanGw', only: 'pve', l: 'Шлюз внешней сети', t: 'text', d: '', h: 'Только для статического IP.', show: ctx => ctx.H('gwWan') !== 'dhcp' },
   { k: 'gwMemory', l: 'RAM, МБ', t: 'num', d: 256 },
   { k: 'gwCores', l: 'Ядер', t: 'num', d: 1 },
-  { k: 'gwDisk', only: 'pve', l: 'Диск, ГБ', t: 'num', d: 2 },
-  { k: 'ctTemplate', only: 'pve', l: 'Шаблон LXC', t: 'text', d: 'debian-12-standard', h: 'Берётся последняя версия из pveam.' },
 
   { g: 'Общая папка' },
-  { k: 'shareOn', l: 'Общая папка (virtiofs)', ll: 'Общая папка', hl: 'Папка на этом ПК видна во всех ВМ как сетевой диск (WebDAV через шлюз). Перетаскивание файлов в окно ВМ тоже кладёт их сюда, в подпапку Inbox.', t: 'chk', d: true, h: 'Работает через драйвер, а не через сеть, поэтому изоляцию не нарушает. Нужен Proxmox VE 8.4+.' },
-  { k: 'shareDir', only: 'local', path: true, l: 'Папка на этом ПК', t: 'text', d: '%USERPROFILE%\\VMForge\\Shared', w: 2, show: ctx => ctx.H('shareOn'), h: 'Можно использовать переменные окружения. Папка создаётся автоматически.' },
-  { k: 'shareLetter', only: 'local', l: 'Буква диска в ВМ', t: 'text', d: 'S', show: ctx => ctx.H('shareOn'), val: v => /^[D-Za-z]$/.test(v) && !/^[a-cA-C]$/.test(v) ? null : 'Одна буква D…Z' },
-  { k: 'sharePath', only: 'pve', l: 'Папка на хосте', t: 'text', d: '/srv/vmforge-share', show: ctx => ctx.H('shareOn') },
-  { k: 'shareId', only: 'pve', l: 'ID маппинга', t: 'text', d: 'vmforge', show: ctx => ctx.H('shareOn') },
-  { k: 'smbOn', only: 'pve', l: 'Раздать папку по SMB в локальную сеть', t: 'chk', d: false, h: 'Чтобы открыть её с основного ПК как \\\\proxmox\\vmforge. Пароль спросит установщик.', show: ctx => ctx.H('shareOn') },
-  { k: 'smbUser', only: 'pve', l: 'Пользователь SMB', t: 'text', d: 'vmforge', show: ctx => ctx.H('shareOn') && ctx.H('smbOn') },
+  { k: 'shareOn', l: 'Общая папка', t: 'chk', d: true, h: 'Папка на этом ПК видна во всех ВМ как сетевой диск (WebDAV через шлюз). Перетаскивание файлов в окно ВМ тоже кладёт их сюда, в подпапку Inbox.' },
+  { k: 'shareDir', path: true, l: 'Папка на этом ПК', t: 'text', d: '%USERPROFILE%\\VMForge\\Shared', w: 2, show: ctx => ctx.H('shareOn'), h: 'Можно использовать переменные окружения. Папка создаётся автоматически.' },
+  { k: 'shareLetter', l: 'Буква диска в ВМ', t: 'text', d: 'S', show: ctx => ctx.H('shareOn'), val: v => /^[D-Za-z]$/.test(v) && !/^[a-cA-C]$/.test(v) ? null : 'Одна буква D…Z' },
 ];
 
 const VPN_FIELDS = [
@@ -133,13 +112,10 @@ const OB_FIELDS = [
 
 const TPL_FIELDS = [
   { g: 'Золотой образ Windows (ставится один раз, полностью автоматически)' },
-  { k: 'vmid', only: 'pve', l: 'ID шаблона', t: 'num', d: 9000 },
   { k: 'name', l: 'Имя', t: 'text', d: 'win-golden' },
-  { k: 'winIso', only: 'pve', l: 'ISO Windows', t: 'text', d: ctx => ctx.H('isoStorage') + ':iso/Win11_24H2_x64.iso', h: 'Загрузите ISO в хранилище Proxmox и укажите его volid: хранилище:iso/имя.iso' },
-  { k: 'virtioIso', only: 'pve', l: 'ISO virtio-win', t: 'text', d: ctx => ctx.H('isoStorage') + ':iso/virtio-win.iso', h: 'Если файла нет, установщик скачает стабильную версию сам.' },
-  { k: 'winIsoPath', only: 'local', path: true, l: 'ISO Windows', t: 'text', d: '', w: 2, val: v => v ? null : 'Выберите файл ISO Windows 10/11', h: 'Путь к ISO на этом ПК, например C:\\ISO\\Win11_24H2_Russian_x64.iso. Кнопка «Выбрать…» — в главном окне, в разделе «Шаблоны».' },
-  { k: 'virtioPath', only: 'local', path: true, l: 'ISO virtio-win', t: 'text', d: '', w: 2, h: 'Пусто — программа предложит скачать virtio-win.iso (~880 МБ) с fedorapeople.org. Нужен для агента буфера обмена и перетаскивания файлов.' },
-  { k: 'tplNet', only: 'local', l: 'Интернет при подготовке образа', t: 'sel', d: ctx => ctx.ws.vpn.outbounds.length ? 'gw' : 'nat', opts: [['gw', 'Через VPN-шлюз'], ['nat', 'Напрямую (NAT этого ПК)'], ['none', 'Без сети']], h: 'Образ ещё обезличен, но если важно, чтобы даже он не ходил в сеть напрямую — выберите шлюз. Без сети не установятся WinFsp и агент буфера обмена.' },
+  { k: 'winIsoPath', path: true, l: 'ISO Windows', t: 'text', d: '', w: 2, val: v => v ? null : 'Выберите файл ISO Windows 10/11', h: 'Путь к ISO на этом ПК, например C:\\ISO\\Win11_24H2_Russian_x64.iso. Кнопка «Выбрать…» — в главном окне, в разделе «Шаблоны».' },
+  { k: 'virtioPath', path: true, l: 'ISO virtio-win', t: 'text', d: '', w: 2, h: 'Пусто — программа предложит скачать virtio-win.iso (~880 МБ) с fedorapeople.org. Нужен для агента буфера обмена и перетаскивания файлов.' },
+  { k: 'tplNet', l: 'Интернет при подготовке образа', t: 'sel', d: ctx => ctx.ws.vpn.outbounds.length ? 'gw' : 'nat', opts: [['gw', 'Через VPN-шлюз'], ['nat', 'Напрямую (NAT этого ПК)'], ['none', 'Без сети']], h: 'Образ ещё обезличен, но если важно, чтобы даже он не ходил в сеть напрямую — выберите шлюз. Без сети не установятся WinFsp и агент буфера обмена.' },
   { k: 'edition', l: 'Редакция (имя образа)', t: 'text', d: 'Windows 11 Pro', h: 'Точное имя из install.wim. Узнать: dism /Get-WimInfo /WimFile:X:\\sources\\install.wim' },
   { k: 'productKey', l: 'Ключ установки', t: 'text', d: 'VK7JG-NPHTM-C97JM-9MPGT-3V66T', h: 'По умолчанию — общий ключ установки Pro от Microsoft: он не активирует систему, а только пропускает экран ввода ключа. Пробел — без ключа (ознакомительные ISO Enterprise и Server).' },
   { k: 'uiLang', l: 'Язык установщика', t: 'text', d: 'ru-RU', h: 'Должен совпадать с языком ISO. Очистите поле до пробела, чтобы установщик спросил сам.' },
@@ -154,8 +130,7 @@ const TPL_FIELDS = [
   { k: 'drvNet', l: 'Драйвер VirtIO-сети', t: 'chk', d: ctx => ctx.ws.profiles.some(p => ctx.P(p, 'nicModel') === 'virtio'), h: 'Нужен, только если какой-то профиль использует сеть virtio.' },
   { k: 'drvScsi', l: 'Драйвер VirtIO SCSI', t: 'chk', d: ctx => ctx.T('diskBus') === 'scsi' || ctx.ws.profiles.some(p => ctx.P(p, 'diskBus') === 'scsi') },
   { k: 'drvGpu', l: 'Драйвер VirtIO GPU', t: 'chk', d: ctx => ctx.ws.profiles.some(p => ctx.P(p, 'vga') === 'virtio') },
-  { k: 'virtiofs', only: 'pve', l: 'WinFsp + служба virtiofs', t: 'chk', d: ctx => ctx.H('shareOn'), h: 'Общая папка появится в гостях как диск. WinFsp скачивается при подготовке образа (через VPN-шлюз).' },
-  { k: 'qga', l: 'QEMU Guest Agent', t: 'chk', d: () => VMF_LOCAL, hl: 'Нужен для перетаскивания файлов в окно ВМ (если у ВМ нет общей папки) и корректного выключения.', h: 'Удобен (корректное выключение, IP в интерфейсе), но его служба явно выдаёт виртуальную машину. Нужен для перетаскивания файлов в окно VMForge Desktop без общей папки.' },
+  { k: 'qga', l: 'QEMU Guest Agent', t: 'chk', d: true, h: 'Нужен для перетаскивания файлов в окно ВМ (если у ВМ нет общей папки) и корректного выключения.' },
   { k: 'spiceAgent', l: 'Агент буфера обмена (spice-vdagent)', t: 'chk', d: true, h: 'Нужен для общего буфера обмена (clipboard=vnc). Скачивается с spice-space.org при подготовке образа (через VPN-шлюз).' },
   { k: 'noUpdates', l: 'Отключить автообновления Windows', t: 'chk', d: true, h: 'Образ остаётся неизменным, меньше фонового трафика.' },
   { k: 'noTelemetry', l: 'Минимизировать телеметрию', t: 'chk', d: true },
@@ -166,24 +141,21 @@ const TPL_FIELDS = [
 const PROFILE_FIELDS = {
   main: [
     { g: 'Основное' },
-    { k: 'name', l: 'Имя ВМ', t: 'text', d: ctx => 'p-' + ctx.g('hostname').toLowerCase(), val: v => /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(v) ? null : 'Латиница, цифры, точка, дефис', h: 'Видно только в Proxmox, гость его не знает.' },
-    { k: 'vmid', only: 'pve', l: 'VMID', t: 'num', d: ctx => ctx.p.seed.vmid, val: (v, ctx) => { const n = +v; if (!(n >= 100 && n <= 999999999)) return '100…999999999'; if (n === +ctx.T('vmid') || n === +ctx.H('gwId')) return 'Занят шаблоном или шлюзом'; if (ctx.ws.profiles.some(q => q !== ctx.p && +ctx.P(q, 'vmid') === n)) return 'Уже есть у другого профиля'; return null; } },
-    { k: 'preset', l: 'Пресет железа', t: 'sel', d: ctx => ctx.p.seed.preset, opts: () => Object.entries(HW_PRESETS).map(([k, x]) => [k, x.label]), h: 'Задаёт рекомендуемые значения всех вкладок. Ваши правки сохраняются при смене пресета.', w: 2 },
+    { k: 'name', l: 'Имя ВМ', t: 'text', d: ctx => 'p-' + ctx.g('hostname').toLowerCase(), val: v => /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(v) ? null : 'Латиница, цифры, точка, дефис', h: 'Имя в списке машин VMForge. Гость его не знает.' },
+    { k: 'preset', l: 'Типовая конфигурация железа', t: 'sel', d: ctx => ctx.p.seed.preset, opts: () => Object.entries(HW_PRESETS).map(([k, x]) => [k, x.label]), h: 'Готовая модель ПК: задаёт рекомендуемые значения всех вкладок. Ваши правки сохраняются при её смене.', w: 2 },
     { k: 'clone', l: 'Тип клона', t: 'sel', d: 'linked', opts: [['linked', 'Связанный (секунды, ~0 места)'], ['full', 'Полный (независимый диск)']] },
     { k: 'startAfter', l: 'Запустить после создания', t: 'chk', d: true },
     { k: 'notes', l: 'Заметки', t: 'area', d: '', w: 2 },
   ],
   cpu: [
     { g: 'Процессор' },
-    { k: 'cpuModel', l: 'Название CPU (brand string)', t: 'text', d: ctx => ctx.pr.cpu.model, w: 2, h: 'Его видят диспетчер задач, CPU-Z и WMI (Win32_Processor.Name). Пусто = настоящее название CPU хоста.', warn: (v, ctx) => { if (!v) return null; const amd = /AMD|Ryzen|EPYC|Athlon/i.test(v); if ((ctx.H('hostCpu') === 'amd') !== amd) return 'Производитель не совпадает с CPU хоста: CPUID-вендор и набор инструкций останутся от хоста — это заметно при глубокой проверке.'; return null; } },
+    { k: 'cpuModel', l: 'Название CPU (brand string)', t: 'text', d: ctx => ctx.pr.cpu.model, w: 2, h: 'Его видят диспетчер задач, CPU-Z и WMI (Win32_Processor.Name). Пусто = настоящее название CPU этого ПК. Производитель (CPUID-вендор) и набор инструкций всё равно останутся от вашего процессора.' },
     { k: 'cores', l: 'Физических ядер', t: 'num', d: ctx => ctx.pr.cpu.cores },
     { k: 'threads', l: 'Потоков на ядро', t: 'sel', d: ctx => String(ctx.pr.cpu.threads), opts: [['1', '1 (без SMT)'], ['2', '2 (Hyper-Threading / SMT)']], h: 'Гость получит ядра × потоки логических процессоров.' },
     { k: 'cpuSpeed', l: 'Частота в SMBIOS, МГц', t: 'num', d: ctx => ctx.pr.cpu.speed || '' },
     { k: 'cpuSocket', l: 'Сокет (SMBIOS type 4)', t: 'text', d: ctx => ctx.pr.cpu.socket },
     { k: 'cpuMfr', l: 'Производитель (SMBIOS type 4)', t: 'text', d: ctx => ctx.pr.cpu.manufacturer },
     { g: 'Сокрытие виртуализации' },
-    { k: 'kvmHidden', only: 'pve', l: 'Скрыть сигнатуру KVM (kvm=off)', t: 'chk', d: ctx => !ctx.pr.plain },
-    { k: 'hvVendor', only: 'pve', l: 'Hyper-V vendor id', t: 'text', d: ctx => ctx.pr.plain ? '' : (/AMD/i.test(ctx.g('cpuModel')) ? 'AuthenticAMD' : 'GenuineIntel'), val: v => v.length <= 12 ? null : 'Не длиннее 12 символов', h: 'Вместо «Microsoft Hv» / «KVMKVMKVM».' },
     { k: 'hideHv', l: 'Убрать флаг гипервизора из CPUID', t: 'chk', d: false, h: 'Windows будет считать, что работает на «железе», но отключатся паравиртуальные оптимизации Hyper-V: система станет чуть медленнее, в редких случаях — нестабильнее.' },
     { g: 'Память' },
     { k: 'memory', l: 'RAM, МБ', t: 'num', d: ctx => ctx.pr.memory, h: 'Ballooning выключается: объём в гостевой системе будет ровно этим числом.' },
@@ -219,33 +191,28 @@ const PROFILE_FIELDS = {
   disk: [
     { g: 'Системный диск' },
     { k: 'diskBus', l: 'Шина', t: 'sel', d: ctx => ctx.T('diskBus'), opts: [['sata', 'SATA'], ['scsi', 'VirtIO SCSI']], warn: (v, ctx) => v === 'scsi' && ctx.T('diskBus') !== 'scsi' && !ctx.T('drvScsi') ? 'В образе нет драйвера VirtIO SCSI — Windows не загрузится. Включите его на вкладке «Шаблон».' : null },
-    { k: 'diskPreset', l: 'Модель (пресет)', t: 'sel', d: ctx => ctx.pr.disk, opts: () => Object.entries(DISK_PRESETS).map(([k, x]) => [k, x.model]) },
+    { k: 'diskPreset', l: 'Типовая модель диска', t: 'sel', d: ctx => ctx.pr.disk, opts: () => Object.entries(DISK_PRESETS).map(([k, x]) => [k, x.model]) },
     { k: 'diskModel', l: 'Модель диска', t: 'text', d: ctx => DISK_PRESETS[ctx.g('diskPreset')]?.model || '', val: (v, ctx) => ctx.g('diskBus') === 'sata' && v.length > 40 ? 'До 40 символов' : null, h: 'Для SCSI первое слово станет vendor (до 8 символов), остальное — product (до 16).' },
     { k: 'diskSerial', l: 'Серийный номер', t: 'text', d: ctx => ctx.p.seed.diskSerial, rnd: ctx => R.fmt(DISK_PRESETS[ctx.g('diskPreset')]?.serialFmt || 'XXXXXXXXXXXX').slice(0, 20), val: v => v.length <= 20 ? null : 'Не длиннее 20 символов' },
     { k: 'ssd', l: 'Показывать как SSD', t: 'chk', d: true },
-    { k: 'diskGrow', l: 'Увеличить диск до, ГБ', t: 'num', d: '', h: 'Пусто — оставить как в шаблоне. На lvm-thin/zfs место расходуется только по факту, а раздел C: расширится сам.' },
+    { k: 'diskGrow', l: 'Увеличить диск до, ГБ', t: 'num', d: '', h: 'Пусто — оставить как в шаблоне. Место на диске ПК расходуется только по факту, а раздел C: расширится сам.' },
   ],
   net: [
     { g: 'Сеть' },
     { k: 'outbound', l: 'VPN-выход', t: 'sel', d: ctx => ctx.V('defaultOb'), opts: ctx => ctx.ws.vpn.outbounds.map(o => [obTag(ctx.ws, o), obTag(ctx.ws, o)]), h: 'Через какой VLESS-сервер выходит эта машина.', val: v => v ? null : 'Добавьте хотя бы один VPN-сервер на вкладке «VPN»' },
     { k: 'ip', l: 'IP-адрес', t: 'text', d: ctx => ctx.H('subnet') + '.' + ctx.p.seed.ipHost, val: (v, ctx) => { const pre = ctx.H('subnet') + '.'; if (!v.startsWith(pre)) return 'Должен быть в подсети ' + pre + '0/24'; const h = +v.slice(pre.length); if (!(h >= 2 && h <= 254) || h >= +ctx.H('dhcpFrom') && h <= +ctx.H('dhcpTo')) return 'Хост 2…254 вне динамического диапазона'; if (v === ctx.H('gwIp')) return 'Это адрес шлюза'; if (ctx.ws.profiles.some(q => q !== ctx.p && ctx.P(q, 'ip') === v)) return 'Уже занят другим профилем'; return null; }, h: 'Выдаётся по DHCP с привязкой к MAC. По этому адресу шлюз выбирает VPN-выход.' },
     { k: 'nicModel', l: 'Модель сетевой карты', t: 'sel', d: ctx => ctx.pr.nicModel, opts: [['e1000e', 'Intel 82574L (e1000e) — драйвер есть в Windows'], ['e1000', 'Intel PRO/1000 MT 82540EM (e1000) — как в VirtualBox'], ['rtl8139', 'Realtek RTL8139 — медленная'], ['virtio', 'VirtIO — быстрее всех, видно VirtIO']], w: 2, warn: (v, ctx) => v === 'virtio' && !ctx.T('drvNet') ? 'Включите драйвер VirtIO-сети на вкладке «Шаблон».' : null },
-    { k: 'mac', l: 'MAC-адрес', t: 'text', d: ctx => ctx.p.seed.mac, rnd: ctx => R.mac(R.pick(OUI[ctx.pr.ouiKey] || OUI.intel)), val: v => /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(v) && !(parseInt(v.slice(0, 2), 16) & 1) ? null : 'Формат XX:XX:XX:XX:XX:XX, unicast', h: 'OUI (первые 3 байта) соответствует производителю из пресета.' },
+    { k: 'mac', l: 'MAC-адрес', t: 'text', d: ctx => ctx.p.seed.mac, rnd: ctx => R.mac(R.pick(OUI[ctx.pr.ouiKey] || OUI.intel)), val: v => /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(v) && !(parseInt(v.slice(0, 2), 16) & 1) ? null : 'Формат XX:XX:XX:XX:XX:XX, unicast', h: 'OUI (первые 3 байта) соответствует производителю из типовой конфигурации.' },
     { k: 'dns', l: 'DNS', t: 'text', d: ctx => ctx.H('guestDns') },
   ],
   video: [
     { g: 'Видео' },
     { k: 'vga', l: 'Видеоадаптер', t: 'sel', d: 'std', opts: [['std', 'Standard VGA (без драйверов)'], ['virtio', 'VirtIO GPU'], ['qxl', 'QXL (SPICE)'], ['none', 'Нет (только проброс GPU)']] },
     { k: 'vram', l: 'Видеопамять, МБ', t: 'num', d: 32, show: ctx => ctx.g('vga') !== 'none' },
-    { k: 'vncClip', l: 'Буфер обмена через консоль', ll: 'Общий буфер обмена', hl: 'Текст копируется между этим ПК и ВМ (через агент spice-vdagent в образе).', t: 'chk', d: true, show: ctx => ctx.g('vga') !== 'none', h: 'clipboard=vnc (Proxmox 8.1+): общий буфер обмена в окне VMForge Desktop и в консоли Proxmox. В госте нужен spice-vdagent (раздел «Золотой образ»).' },
+    { k: 'vncClip', l: 'Общий буфер обмена', t: 'chk', d: true, show: ctx => ctx.g('vga') !== 'none', h: 'Текст копируется между этим ПК и ВМ (через агент spice-vdagent в образе).' },
     { k: 'gpuPreset', l: 'Видимая модель GPU', t: 'sel', d: ctx => ctx.pr.gpu, opts: () => Object.entries(GPU_PRESETS).map(([k, x]) => [k, x.name || '(не менять)']) },
     { k: 'gpuName', l: 'Название в диспетчере устройств', t: 'text', d: ctx => GPU_PRESETS[ctx.g('gpuPreset')]?.name || '', w: 2, h: 'Косметика: меняется имя драйвера в реестре. Программы, читающие название через WMI/реестр, увидят его. 3D-возможностей это не добавляет.' },
-    { g: 'Проброс реальной видеокарты (необязательно)', gl: '' },
-    { k: 'pciAddr', only: 'pve', l: 'PCI-адрес на хосте', t: 'text', d: '', h: 'Например 0000:01:00. Пусто — без проброса. Требуется настроенный IOMMU.' },
-    { k: 'pciVendor', only: 'pve', l: 'Подменить vendor-id', t: 'text', d: '', show: ctx => !!ctx.g('pciAddr') },
-    { k: 'pciDevice', only: 'pve', l: 'Подменить device-id', t: 'text', d: '', show: ctx => !!ctx.g('pciAddr') },
-    { k: 'pciPrimary', only: 'pve', l: 'Основной GPU (x-vga)', t: 'chk', d: true, show: ctx => !!ctx.g('pciAddr') },
-  ],
+      ],
   win: [
     { g: 'Учётная запись и имя' },
     { k: 'hostname', l: 'Имя компьютера', t: 'text', d: ctx => hostPrefix(ctx) + ctx.p.seed.hostSuffix, rnd: ctx => hostPrefix(ctx) + R.fmt('XXXXXXX'), val: v => /^[A-Za-z0-9-]{1,15}$/.test(v) && !/^\d+$/.test(v) ? null : 'До 15 символов: латиница, цифры, дефис' },
@@ -280,7 +247,7 @@ const PROFILE_TABS = [
 ];
 const ALL_PROFILE_FIELDS = Object.values(PROFILE_FIELDS).flat().filter(f => f.k);
 // Поля, которые при дублировании профиля не копируются (должны быть уникальными)
-const UNIQUE_KEYS = ['name', 'vmid', 'ip', 'mac', 'sysSerial', 'sysUuid', 'boardSerial', 'chassisSerial', 'diskSerial', 'ramSerial', 'machineGuid', 'hostname'];
+const UNIQUE_KEYS = ['name', 'ip', 'mac', 'sysSerial', 'sysUuid', 'boardSerial', 'chassisSerial', 'diskSerial', 'ramSerial', 'machineGuid', 'hostname'];
 
 /* ---------- рабочее пространство ---------- */
 const WS_VERSION = 1;
@@ -291,7 +258,6 @@ function newWorkspace() {
 
 function nextFree(ws, key, from, to) {
   const used = new Set(ws.profiles.map(p => {
-    if (key === 'vmid') return +getP(ws, p, 'vmid');
     const ip = getP(ws, p, 'ip'); return +ip.split('.').pop();
   }));
   for (let i = from; i <= to; i++) if (!used.has(i)) return i;
@@ -311,15 +277,14 @@ function migrateWs(j) {
 
 function exportProfiles(list) { return { kind: 'vmforge-profiles', version: WS_VERSION, exported: new Date().toISOString(), profiles: clone(list) }; }
 
-// Добавляет профили в проект; при совпадении VMID/IP выдаёт свободные. Возвращает число добавленных.
+// Добавляет профили; при совпадении IP выдаёт свободный. Возвращает число добавленных.
 function importProfilesInto(ws, list) {
   const tags = ws.vpn.outbounds.map(o => obTag(ws, o));
   let n = 0;
   for (const src of list) {
     const p = migrateWs({ profiles: [clone(src)] }).profiles[0];
     p.id = R.uuid();
-    const vmid = +getP(ws, p, 'vmid'), ip = getP(ws, p, 'ip');
-    if (ws.profiles.some(q => +getP(ws, q, 'vmid') === vmid)) { delete p.v.vmid; p.seed.vmid = nextFree(ws, 'vmid', 201, 899); }
+    const ip = getP(ws, p, 'ip');
     if (ws.profiles.some(q => getP(ws, q, 'ip') === ip)) { delete p.v.ip; p.seed.ipHost = nextFree(ws, 'ip', 10, +getH(ws, 'dhcpFrom') - 1); }
     if (p.v.outbound && !tags.includes(p.v.outbound)) delete p.v.outbound;
     ws.profiles.push(p); n++;
@@ -329,7 +294,6 @@ function importProfilesInto(ws, list) {
 
 function newProfile(ws, presetKey = 'dell-optiplex-7090') {
   const p = { id: R.uuid(), v: {}, seed: makeSeed(presetKey) };
-  p.seed.vmid = nextFree(ws, 'vmid', 201, 899);
   p.seed.ipHost = nextFree(ws, 'ip', 10, Math.max(10, +getH(ws, 'dhcpFrom') - 1));
   return p;
 }
@@ -376,7 +340,7 @@ function validateAll(ws) {
   const out = [];
   const check = (list, ctx, scope, id, vis) => {
     for (const f of list) {
-      if (!f.k || !fieldOn(f)) continue;
+      if (!f.k) continue;
       if (f.show && !f.show(ctx)) continue;
       const v = scope === 'host' ? ctx.H(f.k) : scope === 'vpn' ? ctx.V(f.k) : scope === 'tpl' ? ctx.T(f.k) : scope === 'ob' ? ctx.O(f.k) : ctx.g(f.k);
       const e = f.val && f.val(String(v), ctx);

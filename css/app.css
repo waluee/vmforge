@@ -178,3 +178,18 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; background: var(--pan
   .files { grid-template-columns: 1fr; height: auto; }
   main { padding: 18px; }
 }
+
+/* --- экспорт / импорт --- */
+.modal .form { display: flex; flex-direction: column; gap: 12px; }
+.modal label.opt { display: flex; flex-direction: row; gap: 9px; align-items: flex-start; cursor: pointer; color: var(--text); font-size: 13.5px; }
+.modal label.opt input { margin-top: 3px; accent-color: var(--acc); flex: none; width: 15px; height: 15px; }
+.modal label.opt > span { display: flex; flex-direction: column; gap: 2px; }
+.modal label.opt small { color: var(--muted); font-size: 12px; }
+.modal label.opt.dis { opacity: .45; cursor: default; }
+.opts { display: flex; flex-direction: column; gap: 9px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.imp { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.imp .warn { color: var(--warn); font-size: 12px; padding-left: 24px; }
+.imp-list { display: flex; flex-direction: column; gap: 6px; padding-left: 24px; max-height: 260px; overflow: auto; }
+.modal { max-height: 90vh; overflow: auto; }
+.top .back { margin-right: 6px; }
+.saved.dirty { color: var(--warn); }

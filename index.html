@@ -3,20 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VMForge — изолированные тестовые ВМ для Proxmox</title>
+<title>VMForge — редактор профилей</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <header class="top">
   <div class="brand">
+    <button id="btn-home" type="button" class="ghost back" title="Вернуться на главную">← Главная</button>
     <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="3" y="5" width="26" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 27h14M16 23v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 14l4 3 8-7" fill="none" stroke="var(--acc)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    <b>VMForge</b><span class="sub">Proxmox · KVM · xray VLESS</span>
+    <b>VMForge</b><span class="sub">Редактор профилей</span>
   </div>
   <div class="top-actions">
-    <span id="saved" class="saved">Сохранено в браузере</span>
-    <button id="btn-import" type="button">Импорт…</button>
-    <button id="btn-export" type="button">Экспорт проекта…</button>
-    <button id="btn-new" type="button" class="ghost">Новый проект</button>
+    <span id="saved" class="saved"></span>
+    <button id="btn-import" type="button" title="Профили и настройки из файла .json — перед импортом будет показано, что в нём">Импорт…</button>
+    <button id="btn-export" type="button" title="Текущая вкладка, все профили, инфраструктура или всё сразу — в один файл">Экспорт…</button>
+    <button id="btn-save" type="button" class="primary" title="Сохранить всё и вернуться на главную (Ctrl+S)">Сохранить</button>
   </div>
 </header>
 <div class="layout">
@@ -31,7 +32,7 @@
 <script src="js/model.js"></script>
 <script src="js/templates.js"></script>
 <script src="js/gen.js"></script>
-<script src="js/zip.js"></script>
+<script src="js/io.js"></script>
 <script src="js/ui.js"></script>
 </body>
 </html>

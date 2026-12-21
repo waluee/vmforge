@@ -1,4 +1,4 @@
-# VMForge — подготовка золотого образа (@@DATE@@).
+﻿# VMForge — подготовка золотого образа (@@DATE@@).
 # Запускается автоматически при первом входе после установки Windows.
 # По окончании выполняет sysprep и выключает ВМ.
 $ErrorActionPreference = 'Continue'
@@ -112,7 +112,7 @@ if ($Opt.Qga) {
 }
 
 if ($Opt.Spice) {
-  # Общий буфер обмена с окном VMForge Desktop / консолью Proxmox (vga ...,clipboard=vnc)
+  # Общий буфер обмена с окном VMForge Desktop (vga ...,clipboard=vnc)
   Step 'Агент буфера обмена (spice-vdagent)'
   Add-Driver 'vioserial'
   try {

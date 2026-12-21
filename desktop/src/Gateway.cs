@@ -145,7 +145,7 @@ public sealed class Gateway
     public async Task<bool> Configure(JsonElement spec)
     {
         if (spec.TryGetProperty("outbounds", out var ob) && ob.GetInt32() == 0)
-            throw new VmfException("Не добавлено ни одного VLESS-сервера: без него у машин не будет интернета. Откройте «Пресеты → VPN-шлюз и серверы».");
+            throw new VmfException("Не добавлено ни одного VLESS-сервера: без него у машин не будет интернета. Откройте «Редактор профилей → VPN-шлюз и серверы».");
         wanMac = spec.GetProperty("wanMac").GetString();
         lanMac = spec.GetProperty("lanMac").GetString();
         memory = spec.TryGetProperty("memory", out var m) ? m.GetInt32() : 256;

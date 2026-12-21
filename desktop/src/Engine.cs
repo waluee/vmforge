@@ -78,7 +78,7 @@ public sealed class Engine : IDisposable
         {
             r.Id, r.Kind, r.Name, r.Hostname, r.Preset, r.Ip, r.Mac, r.Outbound, r.CpuModel, r.Memory, r.Vcpu, r.Clipboard, r.Share, r.ShareLetter,
             r.Template, r.CloneKind, r.Pending, r.Created, r.LastStart, r.State, r.Edition, r.Iso, r.Net, r.DiskSize, r.ProfileId,
-            status = run?.Status ?? "stopped", accel = run?.Accel ?? "", diskBytes = size, netRx, netTx,
+            status = run?.Status ?? "stopped", accel = run?.Accel ?? "", diskBytes = size, netRx, netTx, diskPath = r.Disk,
         };
     }
 
@@ -107,6 +107,24 @@ public sealed class Engine : IDisposable
         }
     }
 
+    /// <summary>Папка для диска из спецификации: пусто — библиотека. Проверяет запись и свободное место.</summary>
+    string DiskDirFrom(JsonElement spec, long needBytes)
+    {
+        var d = Str(spec, "diskDir");
+        if (string.IsNullOrWhiteSpace(d)) d = null;
+        else
+        {
+            d = Path.GetFullPath(Environment.ExpandEnvironmentVariables(d.Trim()));
+            if (string.Equals(d.TrimEnd('\\'), VmsDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) d = null;
+        }
+        var check = d ?? VmsDir;
+        try { Directory.CreateDirectory(check); } catch (Exception e) { throw new VmfException("Нет доступа к папке " + check + ": " + e.Message); }
+        var free = Storage.Free(check);
+        if (free >= 0 && free < needBytes)
+            throw new VmfException($"На диске {Path.GetPathRoot(check)} свободно {Storage.Gb(free)}, а нужно хотя бы {Storage.Gb(needBytes)}. Выберите другую папку.");
+        return d;
+    }
+
     static string[] Strings(JsonElement a) => a.ValueKind == JsonValueKind.Array ? a.EnumerateArray().Select(x => x.GetString()).ToArray() : Array.Empty<string>();
     static string Str(JsonElement o, string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : (o.TryGetProperty(k, out v) && v.ValueKind != JsonValueKind.Null ? v.ToString() : null);
     static int Int(JsonElement o, string k) => int.TryParse(Str(o, k), out var n) ? n : 0;
@@ -123,6 +141,7 @@ public sealed class Engine : IDisposable
             Iso = iso, Virtio = Str(spec, "virtio"), Net = Str(spec, "net") ?? "nat", DiskSize = Math.Max(24, Int(spec, "diskSize")),
             Mac = Str(spec, "mac"), Ip = Str(spec, "ip"), Args = Strings(spec.GetProperty("args")), Clipboard = false, State = "new",
         };
+        r.DiskDir = DiskDirFrom(spec, 20L << 30);
         r.Id = NewId(r.Name);
         r.DirPath = Path.Combine(VmsDir, r.Id);
         Directory.CreateDirectory(r.DirPath);
@@ -133,7 +152,7 @@ public sealed class Engine : IDisposable
             Qemu.NewUefiVars(S, r.Vars);
             r.Save();
         }
-        catch { TryDeleteDir(r.DirPath); throw; }
+        catch { TryDeleteFile(r.Disk); TryDeleteDir(r.DirPath); throw; }
         emit("library", null);
         return r;
     }
@@ -153,6 +172,8 @@ public sealed class Engine : IDisposable
             Pending = true, WantSnapshot = Bool(spec, "snapshot"), ProfileId = Str(spec, "id"),
             Profile = spec.TryGetProperty("profile", out var pj) ? JsonNode.Parse(pj.GetRawText()) : null,
         };
+        long tplBytes = 0; try { tplBytes = new FileInfo(t.Disk).Length; } catch { }
+        r.DiskDir = DiskDirFrom(spec, r.CloneKind == "full" ? tplBytes + (2L << 30) : 3L << 30);
         r.Id = NewId(r.Name);
         r.DirPath = Path.Combine(VmsDir, r.Id);
         Directory.CreateDirectory(r.DirPath);
@@ -166,7 +187,7 @@ public sealed class Engine : IDisposable
             File.Copy(t.Vars, r.Vars, true);
             r.Save();
         }
-        catch { TryDeleteDir(r.DirPath); throw; }
+        catch { TryDeleteFile(r.Disk); TryDeleteDir(r.DirPath); throw; }
         emit("library", null);
         return r;
     }
@@ -190,8 +211,14 @@ public sealed class Engine : IDisposable
             if (users.Count > 0) throw new VmfException("Образ используют связанные клоны: " + string.Join(", ", users) + ". Сначала удалите их.");
             try { File.SetAttributes(r.Disk, FileAttributes.Normal); } catch { }
         }
+        if (!string.IsNullOrWhiteSpace(r.DiskDir)) TryDeleteFile(r.Disk);
         TryDeleteDir(r.DirPath);
         emit("library", null);
+    }
+
+    static void TryDeleteFile(string f)
+    {
+        try { if (File.Exists(f)) { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } } catch { }
     }
 
     static void TryDeleteDir(string d)
@@ -316,9 +343,12 @@ public sealed class Engine : IDisposable
         if (r.Kind == "template" && r.State == "ready")
             throw new VmfException("Образ уже готов и обобщён sysprep — запускать его не нужно: создавайте из него машины.");
 
+        if (r.Kind == "template" && r.State != "ready" && !File.Exists(r.Iso))
+            throw new VmfException("Не найден ISO Windows: " + r.Iso + ". Укажите его заново: удалите этот образ и подготовьте новый.");
         bool viaGw = r.Kind == "vm" || r.Net == "gw";
         if (viaGw)
         {
+            Progress(r.Id, "gw", Gw.Running ? "VPN-шлюз уже работает" : "Запуск VPN-шлюза…");
             if (gwSpec.ValueKind == JsonValueKind.Object) await Gw.Configure(gwSpec);
             await Gw.EnsureRunning();
             if (r.Share) EnsureShare(Gw.ShareDir);
@@ -329,6 +359,7 @@ public sealed class Engine : IDisposable
             Started = DateTime.Now, QmpPort = Qemu.FreeTcpPort(), QgaPort = Qemu.FreeTcpPort(), VncDisplay = Qemu.FreeVncDisplay(),
             WsPort = Qemu.FreeTcpPort(), NetPort = viaGw ? Qemu.FreeUdpPort() : 0, VncPassword = Qemu.RandomPassword(8), Template = r.Kind == "template",
         };
+        Progress(r.Id, "qemu", "Запуск машины в QEMU…");
         Qemu.RepairUefiVars(S, r.Vars);
         var args = CommonArgs(r, ri);
         bool nic = r.Kind == "vm" || r.Net != "none";
@@ -385,6 +416,8 @@ public sealed class Engine : IDisposable
         emit("library", null);
         return run;
     }
+
+    void Progress(string id, string step, string text) => emit("progress", new { id, step, text });
 
     static string Quote(string s) => s.Contains(' ') ? "\"" + s + "\"" : s;
 

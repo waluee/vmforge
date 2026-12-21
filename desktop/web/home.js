@@ -1,4 +1,4 @@
-// VMForge Desktop — главный экран: машины, образы Windows, VPN-шлюз, пресеты, настройки.
+// VMForge Desktop — главный экран: машины, образы Windows, VPN-шлюз, профили, настройки.
 'use strict';
 
 const LS_KEY = 'vmforge.workspace.v1';
@@ -22,7 +22,7 @@ function h(tag, attrs, ...kids) {
 /* ============================================================ состояние */
 let st = null;              // настройки и сведения о программе
 let lib = null;             // { items, gateway, jobs } — машины и образы
-let ws = loadWs();          // проект VMForge (пресеты) из хранилища программы
+let ws = loadWs();          // настройки VMForge (профили, сеть, VPN, образ) из хранилища программы
 const busy = new Set();     // id, по которым идёт действие
 const jobs = {};            // загрузки: id → {title, done, total}
 let filter = '';
@@ -90,16 +90,103 @@ function gwSpec() {
   return localGwFiles(ws, { davPort: st.settings.davPort });
 }
 
+/* ============================================================ место на диске */
+const GB = 1073741824;
+const fmtGb = b => (b / GB).toFixed(b >= 10 * GB ? 0 : 1).replace('.', ',') + ' ГБ';
+
+/**
+ * Поле «папка» с полосой места на диске.
+ * need() → { bytes, max?, text } — сколько займёт операция (max — до скольких может вырасти).
+ * Полоса: занято другим | займёт | может вырасти | свободно останется.
+ */
+function folderField(initial, need, opts = {}) {
+  const inp = h('input', { type: 'text', value: initial || '', placeholder: opts.placeholder || '' });
+  const bar = h('div', { class: 'space' });
+  const txt = h('div', { class: 'space-txt' });
+  const msg = h('div', { class: 'space-msg' });
+  let info = null, seq = 0, timer = null;
+  const draw = () => {
+    bar.innerHTML = ''; txt.innerHTML = ''; msg.textContent = ''; msg.className = 'space-msg';
+    if (!info) return;
+    if (info.error) { msg.textContent = info.error; msg.className = 'space-msg err'; return; }
+    const n = need ? need() : { bytes: 0 };
+    const used = info.total - info.free, take = Math.min(n.bytes || 0, info.free), grow = Math.max(0, Math.min((n.max || 0) - (n.bytes || 0), info.free - take));
+    const pc = x => Math.max(x > 0 ? 0.6 : 0, x / info.total * 100) + '%';
+    const bad = (n.bytes || 0) > info.free;
+    bar.append(
+      h('i', { class: 'used', style: 'width:' + pc(used), title: 'Уже занято: ' + fmtGb(used) }),
+      take ? h('i', { class: 'need' + (bad ? ' bad' : ''), style: 'width:' + pc(take), title: (n.text || 'Займёт') + ': ' + fmtGb(n.bytes) }) : null,
+      grow ? h('i', { class: 'grow', style: 'width:' + pc(grow), title: 'Может вырасти ещё на ' + fmtGb(grow) }) : null);
+    const left = info.free - (n.bytes || 0);
+    txt.append(
+      h('span', null, h('b', null, `Диск ${info.root.replace(/\\$/, '')}`), info.label ? ` (${info.label})` : '', ` · всего ${fmtGb(info.total)}`),
+      h('span', null, n.bytes ? h('span', { class: 'lg need' }, `${n.text || 'займёт'} ~${fmtGb(n.bytes)}`) : null,
+        n.max > n.bytes ? h('span', { class: 'lg grow' }, `до ${fmtGb(n.max)}`) : null,
+        h('span', { class: 'lg free' }, bad ? 'не хватает ' + fmtGb(-left) : `останется ${fmtGb(Math.max(0, left))} из ${fmtGb(info.free)} свободных`)));
+    if (bad) { msg.textContent = `Не хватает места: нужно около ${fmtGb(n.bytes)}, а свободно ${fmtGb(info.free)}. Выберите папку на другом диске.`; msg.className = 'space-msg err'; }
+    else if (n.max && n.max > info.free) { msg.textContent = `Хватит на старт, но если диск машины вырастет до ${fmtGb(n.max)}, места не останется.`; msg.className = 'space-msg warn'; }
+    else if (!info.exists) msg.textContent = 'Папки ещё нет — она будет создана.';
+  };
+  const load = async () => {
+    const my = ++seq, p = inp.value.trim();
+    if (!p) { info = null; draw(); return; }
+    try { const r = await rpc('diskSpace', { path: p }); if (my === seq) { info = r; draw(); } }
+    catch (e) { if (my === seq) { info = { error: e.message }; draw(); } }
+  };
+  inp.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+  const browse = h('button', { type: 'button', class: 'small', onclick: async () => { const d = await rpc('pickFolder', { title: opts.title || 'Выберите папку' }); if (d) { inp.value = d; load(); } } }, 'Обзор…');
+  const reset = opts.def ? h('button', { type: 'button', class: 'small ghost', title: 'Папка по умолчанию: ' + opts.def, onclick: () => { inp.value = opts.def; load(); } }, '↺') : null;
+  load();
+  return {
+    el: h('div', { class: 'folder' }, h('div', { class: 'frow' }, inp, browse, reset), bar, txt, msg),
+    get value() { return inp.value.trim(); },
+    refresh: draw,
+    ok() { const n = need ? need() : { bytes: 0 }; return !info || info.error ? !info : (n.bytes || 0) <= info.free; },
+  };
+}
+const vmsDirDefault = () => (st.library || '').replace(/\\$/, '') + '\\vms';
+
+/* ============================================================ запуск: окно с шагами и ошибкой */
+const startWatch = {};
+function startProgress(v) {
+  const steps = h('ol', { class: 'pg' });
+  const err = h('div', { class: 'pg-err', hidden: true });
+  let last = null;
+  const step = text => {
+    if (last) { last.classList.remove('run'); last.classList.add('ok'); }
+    last = h('li', { class: 'run' }, text); steps.append(last);
+  };
+  const close = modal(`Запуск «${v.name}»`, h('div', { class: 'form' }, steps, err),
+    [{ label: '📄 Журнал QEMU', fn: () => { logDialog(v); return false; } }, { label: 'Закрыть' }], { sticky: true });
+  step('Проверка файлов и места на диске…');
+  return {
+    step,
+    done() { close(); },
+    fail(message) {
+      if (last) { last.classList.remove('run'); last.classList.add('bad'); }
+      err.hidden = false; err.innerHTML = '';
+      err.append(h('b', null, 'Не удалось запустить'), h('div', null, message));
+      if (v.kind === 'template') err.append(h('div', { class: 'faint' },
+        'Если окно установки Windows появляется и сразу пишет об ошибке — обычно не совпадает редакция или язык с ISO. ',
+        h('a', { onclick: () => { close(); newTemplateDialog(v); } }, 'Открыть параметры образа'), ' — редакция и язык подставятся из ISO автоматически.'));
+    },
+  };
+}
+on('progress', d => { const w = startWatch[d.id]; if (w) w.step(d.text); });
+
 /* ============================================================ действия с машинами */
 async function startVm(v, openScreen) {
   if (busy.has(v.id)) return;
   busy.add(v.id); render();
+  const pg = v.kind === 'template' || openScreen ? startProgress(v) : null;
+  if (pg) startWatch[v.id] = pg;
   try {
     const gateway = v.kind === 'vm' || v.net === 'gw' ? gwSpec() : null;
     if (openScreen) await rpc('connect', { id: v.id, start: true, gateway });
     else { const r = await rpc('start', { id: v.id, gateway }); if (r && r.accel) lastAccel = r.accel; toast(`«${v.name}» запущена`); }
-  } catch (e) { toast(e.message, true); }
-  finally { busy.delete(v.id); refresh(); }
+    if (pg) pg.done();
+  } catch (e) { if (pg) pg.fail(e.message); else toast(e.message, true); }
+  finally { delete startWatch[v.id]; busy.delete(v.id); refresh(); }
 }
 
 async function vmAction(v, action, label) {
@@ -140,7 +227,7 @@ function renameDialog(v) {
 
 function deleteDialog(v) {
   modal(v.kind === 'template' ? 'Удалить образ?' : 'Удалить машину?',
-    h('p', { class: 'muted', style: 'margin:0' }, `«${v.name}» и её диск (${fmtBytes(v.diskBytes)}) будут удалены без возможности восстановления.` + (v.kind === 'vm' ? ' Пресет останется.' : '')),
+    h('p', { class: 'muted', style: 'margin:0' }, `«${v.name}» и её диск (${fmtBytes(v.diskBytes)}) будут удалены без возможности восстановления.` + (v.kind === 'vm' ? ' Профиль останется.' : '')),
     [{ label: 'Отмена' }, { label: 'Удалить', cls: 'danger', fn: async () => { await rpc('delete', { id: v.id }); toast('Удалено'); refresh(); } }]);
 }
 
@@ -173,9 +260,10 @@ function vmMenu(v, anchor) {
     '-',
     { label: '📷 Снимки…', fn: () => snapshotsDialog(v) },
     { label: '✎ Переименовать…', fn: () => renameDialog(v) },
-    p ? { label: '✎ Открыть пресет в редакторе', fn: () => rpc('openEditor', { hash: '#profile=' + encodeURIComponent(p.id) }) } : null,
+    p ? { label: '✎ Открыть профиль в редакторе', fn: () => rpc('openEditor', { hash: '#profile=' + encodeURIComponent(p.id) }) } : null,
     { label: '📁 Папка машины', fn: () => rpc('openFolder', { what: 'vm', id: v.id }) },
     { label: '📄 Журнал QEMU', fn: () => logDialog(v) },
+    { label: '📦 Экспорт машины целиком…', fn: () => exportVmDialog(v), dis: run },
     '-',
     { label: '🗑 Удалить…', fn: () => deleteDialog(v), dis: run },
   ], anchor);
@@ -185,7 +273,7 @@ function vmMenu(v, anchor) {
 function newVmDialog(preselect) {
   ensureWs();
   const ready = tplsOf().filter(t => t.state === 'ready');
-  if (!ws.profiles.length) return modal('Нет пресетов', h('p', { class: 'muted', style: 'margin:0' }, 'Машина создаётся из пресета: в нём железо, SMBIOS, сеть и учётная запись Windows. Создайте пресет в редакторе.'), [{ label: 'Закрыть' }, { label: '+ Новый пресет', cls: 'primary', fn: () => rpc('openEditor', { hash: '#new' }) }]);
+  if (!ws.profiles.length) return modal('Нет профилей', h('p', { class: 'muted', style: 'margin:0' }, 'Машина создаётся из профиля: в нём железо, SMBIOS, сеть и учётная запись Windows. Создайте профиль в редакторе.'), [{ label: 'Закрыть' }, { label: '+ Новый профиль', cls: 'primary', fn: () => rpc('openEditor', { hash: '#new' }) }]);
   if (!ready.length) return modal('Нет готового образа Windows', h('p', { class: 'muted', style: 'margin:0' }, 'Сначала один раз подготовьте золотой образ: Windows ставится автоматически из ISO, затем каждая машина создаётся из него за секунды.'), [{ label: 'Закрыть' }, { label: '+ Подготовить образ', cls: 'primary', fn: () => newTemplateDialog() }]);
   const sel = h('select', null, ws.profiles.map(p => h('option', { value: p.id, selected: preselect === p }, `${getP(ws, p, 'name')} — ${presetOf(getP(ws, p, 'preset')).label}`)));
   const tsel = h('select', null, ready.map(t => h('option', { value: t.id }, `${t.name} (${t.edition || 'Windows'})`)));
@@ -199,113 +287,253 @@ function newVmDialog(preselect) {
       h('div', null, `${getP(ws, p, 'cores') * getP(ws, p, 'threads')} vCPU · ${gb(+getP(ws, p, 'memory'))} RAM · ${getP(ws, p, 'cpuModel') || 'CPU по умолчанию'}`),
       h('div', null, `Имя ПК ${getP(ws, p, 'hostname')} · пользователь ${getP(ws, p, 'user')} · IP ${getP(ws, p, 'ip')} · выход ${getP(ws, p, 'outbound') || '—'}`),
       getP(ws, p, 'cores') * getP(ws, p, 'threads') > st.hostCpus ? h('div', { class: 'warn' }, `⚠ vCPU больше, чем логических процессоров у этого ПК (${st.hostCpus}) — при запуске будет уменьшено до ${st.hostCpus}`) : null,
-      +getP(ws, p, 'memory') > st.hostRamMb * 0.8 ? h('div', { class: 'warn' }, `⚠ RAM почти как у всего ПК (${gb(st.hostRamMb)}) — уменьшите в пресете`) : null,
-      used.length ? h('div', { class: 'warn' }, `⚠ Из этого пресета уже создана машина «${used[0].name}». У второй будут те же MAC, IP и серийные номера — лучше «Копия пресета с новыми ID».`) : null,
-      errs.length ? h('div', { class: 'err' }, '✖ В пресете есть ошибки: ' + errs.map(e => e.label + ' — ' + e.msg).join('; ')) : null);
+      +getP(ws, p, 'memory') > st.hostRamMb * 0.8 ? h('div', { class: 'warn' }, `⚠ RAM почти как у всего ПК (${gb(st.hostRamMb)}) — уменьшите в профиле`) : null,
+      used.length ? h('div', { class: 'warn' }, `⚠ Из этого профиля уже создана машина «${used[0].name}». У второй будут те же MAC, IP и серийные номера — лучше «Копия профиля с новыми ID».`) : null,
+      errs.length ? h('div', { class: 'err' }, '✖ В профиле есть ошибки: ' + errs.map(e => e.label + ' — ' + e.msg).join('; ')) : null);
+    folder.refresh();
   };
-  sel.onchange = upd; upd();
+  const vmNeed = () => {
+    const p = profById(sel.value), t = byId(tsel.value);
+    const max = Math.max(+getP(ws, p, 'diskGrow') || 0, t ? t.diskSize || 64 : 64) * GB;
+    return getP(ws, p, 'clone') === 'full' ? { bytes: (t ? t.diskBytes : 20 * GB) + 2 * GB, max, text: 'полный клон займёт' } : { bytes: 3 * GB, max: max - (t ? t.diskBytes : 0), text: 'связанный клон займёт' };
+  };
+  const folder = folderField(vmsDirDefault(), vmNeed, { title: 'Папка для диска машины', def: vmsDirDefault() });
+  sel.onchange = upd; tsel.onchange = upd; upd();
   const create = async copy => {
     let p = profById(sel.value);
-    if (validateAll(ws).some(i => i.scope === 'profile' && i.id === p.id && i.level === 'error')) throw new Error('Исправьте ошибки пресета в редакторе');
+    if (validateAll(ws).some(i => i.scope === 'profile' && i.id === p.id && i.level === 'error')) throw new Error('Исправьте ошибки профиля в редакторе');
+    if (!folder.ok()) throw new Error('Не хватает места на диске — выберите другую папку');
     if (copy) { const q = duplicateProfile(ws, p); q.v.name = getP(ws, p, 'name') + '-2'; ws.profiles.push(q); saveWs(); p = q; }
     const spec = localVmSpec(ws, p);
+    spec.diskDir = folder.value === vmsDirDefault() ? '' : folder.value;
     const v = await rpc('createVm', { spec, template: tsel.value });
     toast(`Машина «${v.name}» создана`);
     await refresh();
     if (startCb.checked) startVm(v, true);
   };
   modal('Новая машина', h('div', { class: 'form' },
-    h('label', null, 'Пресет', sel), info,
+    h('label', null, 'Профиль', sel), info,
     h('label', null, 'Образ Windows', tsel),
+    h('label', null, 'Где хранить диск машины', folder.el),
     h('label', { class: 'chk' }, startCb, 'Сразу запустить и открыть экран'),
-    h('p', { class: 'faint', style: 'margin:0' }, 'Диск — связанный клон образа (создаётся за секунды). При первом запуске Windows применит настройки пресета: имя ПК, пользователь, регион, MachineGuid; если в пресете включён снимок «clean», машина выключится, снимок будет сделан, и она запустится снова.')),
-    [{ label: 'Отмена' }, { label: 'Копия пресета с новыми ID', fn: () => create(true) }, { label: 'Создать', cls: 'primary', fn: () => create(false) }]);
+    h('p', { class: 'faint', style: 'margin:0' }, 'Связанный клон хранит только отличия от образа: создаётся за секунды и растёт по мере работы, но образ должен оставаться на месте. Полный клон (выбирается в профиле) — независимая копия. При первом запуске Windows применит настройки профиля: имя ПК, пользователь, регион, MachineGuid; если в профиле включён снимок «clean», машина выключится, снимок будет сделан, и она запустится снова.')),
+    [{ label: 'Отмена' }, { label: 'Копия профиля с новыми ID', fn: () => create(true) }, { label: 'Создать', cls: 'primary', fn: () => create(false) }]);
 }
 
 /* ============================================================ образ Windows */
-function newTemplateDialog() {
+// Общие ключи установки Microsoft (GVLK): не активируют Windows, только выбирают редакцию.
+// Ознакомительным (Evaluation) и серверным ISO ключ не нужен.
+const SETUP_KEYS = [
+  [/Evaluation|Server/i, ''],
+  [/Pro Education N$/i, 'YVWGF-BXNMC-HTQYQ-CPQ99-66QFC'], [/Pro Education$/i, '6TP4R-GNPTD-KYYHQ-7B7DP-J447Y'],
+  [/Pro for Workstations N$/i, 'WYPNQ-8C467-V2W6J-TX4WX-WT2RQ'], [/Pro for Workstations$/i, 'NRG8B-VKK3Q-CXVCJ-9G2XF-6Q84J'],
+  [/Education N$/i, '2WH4N-8QGBV-H22JP-CT43Q-MDWWJ'], [/Education$/i, 'NW6C2-QMPVW-D7KKK-3GKT6-6VJXD'],
+  [/Enterprise N$/i, 'DPH2V-TTNVB-4X9Q3-TJR4H-KHJW4'], [/Enterprise$/i, 'NPPR9-FWDCX-D2C8J-H872K-2YT43'],
+  [/Home Single Language$/i, 'BT79Q-G7N6G-PGBYW-4YWX6-6F4BT'], [/Home N$/i, '4CPRK-NM3K3-X6XXQ-RXX86-WXCHW'], [/Home$/i, 'YTMG3-N6DKC-DKB77-7M9GH-8HVX7'],
+  [/Pro N$/i, 'MH37W-N47XK-V7XM9-C7227-GCQG9'], [/Pro$/i, 'VK7JG-NPHTM-C97JM-9MPGT-3V66T'],
+];
+const setupKeyFor = name => { const m = SETUP_KEYS.find(([re]) => re.test(name)); return m ? m[1] : ''; };
+
+function newTemplateDialog(redo) {
   ensureWs();
   const T = k => getT(ws, k);
-  const iso = h('input', { type: 'text', value: T('winIsoPath'), placeholder: 'C:\\ISO\\Win11_24H2_Russian_x64.iso' });
-  const vio = h('input', { type: 'text', value: T('virtioPath') || st.virtioIso || '', placeholder: 'не обязательно, но нужно для буфера обмена и перетаскивания' });
-  const pick = (inp, title) => h('button', { type: 'button', class: 'small', onclick: async () => { const f = await rpc('pickFile', { title, filter: 'Образ диска (*.iso)|*.iso|Все файлы|*.*' }); if (f) inp.value = f; } }, 'Выбрать…');
-  const needVirtio = localTplSpec(ws).needVirtio;
-  // ISO, скачанные установщиком VMForge: редакция и язык известны заранее
   const bundled = st.bundledIsos || [];
-  const bundledEd = new Set(bundled.map(b => b.edition));
   const cur = T('winIsoPath');
   let chosen = bundled.find(b => b.path === cur) || (!cur ? bundled[0] : null) || null;
-  if (chosen) iso.value = chosen.path;
-  const bsel = bundled.length ? h('select', { onchange: () => { chosen = bundled[+bsel.value] || null; if (chosen) iso.value = chosen.path; else if (bundled.some(b => b.path === iso.value)) iso.value = ''; isoRow.style.display = chosen ? 'none' : ''; sumUpd(); } },
-    ...bundled.map((b, i) => h('option', { value: i, selected: b === chosen }, b.title)), h('option', { value: -1, selected: !chosen }, 'Свой ISO…')) : null;
-  const summary = h('div', { class: 'faint', style: 'font-size:12.5px' });
-  const sumUpd = () => {
-    const ed = chosen ? chosen.edition : (bundledEd.has(T('edition')) ? '' : T('edition')) || 'Windows 11 Pro';
-    const lang = chosen ? chosen.lang : (T('uiLang') || 'как в ISO');
-    summary.textContent = `Редакция: ${ed} · язык ${lang} · диск ${T('diskSize')} ГБ · ${T('cores')} ядра · ${gb(+T('memory'))} · сеть при подготовке: ${{ gw: 'через VPN-шлюз', nat: 'напрямую (NAT)', none: 'нет' }[T('tplNet')]}`;
-  };
-  const isoRow = h('label', { style: chosen ? 'display:none' : '' }, 'Файл ISO', h('div', { class: 'frow' }, iso, pick(iso, 'ISO Windows')));
-  sumUpd();
+  const iso = h('input', { type: 'text', value: chosen ? chosen.path : cur, placeholder: 'C:\\ISO\\Win11_24H2_Russian_x64.iso' });
+  const pickIso = h('button', { type: 'button', class: 'small', onclick: async () => { const f = await rpc('pickFile', { title: 'ISO Windows', filter: 'Образ диска (*.iso)|*.iso|Все файлы|*.*' }); if (f) { iso.value = f; readIso(); } } }, 'Выбрать…');
+  const isoRow = h('div', { class: 'frow', style: chosen ? 'display:none' : '' }, iso, pickIso);
+  const bsel = bundled.length ? h('select', { onchange: () => { chosen = bundled[+bsel.value] || null; iso.value = chosen ? chosen.path : (bundled.some(b => b.path === iso.value) ? '' : iso.value); isoRow.style.display = chosen ? 'none' : ''; readIso(); } },
+    ...bundled.map((b, i) => h('option', { value: i, selected: b === chosen }, b.title + ' (скачан при установке)')), h('option', { value: -1, selected: !chosen }, 'Свой ISO…')) : null;
+  const vio = h('input', { type: 'text', value: T('virtioPath') || st.virtioIso || '', placeholder: 'не обязательно, но нужно для буфера обмена и перетаскивания' });
+  const pickVio = h('button', { type: 'button', class: 'small', onclick: async () => { const f = await rpc('pickFile', { title: 'ISO virtio-win', filter: 'Образ диска (*.iso)|*.iso|Все файлы|*.*' }); if (f) vio.value = f; } }, 'Выбрать…');
   const dl = h('button', { type: 'button', class: 'small', onclick: async () => { await rpc('downloadVirtio'); toast('virtio-win.iso скачивается (~880 МБ) — прогресс вверху окна. Когда закончится, откройте этот диалог снова.'); } }, 'Скачать (~880 МБ)');
-  modal('Подготовить образ Windows', h('div', { class: 'form' },
-    h('p', { class: 'muted', style: 'margin:0' }, 'Windows установится сама по ответам из редактора (раздел «Золотой образ»): редакция, язык, служебный пользователь, драйверы и агенты. Займёт 20–60 минут; окно установки можно смотреть, но ничего нажимать не нужно. В конце sysprep выключит машину — образ готов.'),
-    bsel ? h('label', null, 'ISO Windows', bsel) : null,
-    bsel ? isoRow : h('label', null, 'ISO Windows 10/11', h('div', { class: 'frow' }, iso, pick(iso, 'ISO Windows'))),
-    h('label', null, 'ISO virtio-win', h('div', { class: 'frow' }, vio, pick(vio, 'ISO virtio-win'), st.virtioIso ? null : dl)),
-    summary,
-    h('div', null, h('a', { onclick: () => rpc('openEditor', { hash: '#page=tpl' }) }, 'Изменить параметры образа в редакторе →'))),
-    [{ label: 'Отмена' }, { label: 'Создать и запустить установку', cls: 'primary', fn: async () => {
-      ws.tpl.v.winIsoPath = iso.value.trim();
-      if (chosen && chosen.path === ws.tpl.v.winIsoPath) {
-        // ознакомительные ISO: своя редакция и язык, ключ установки не нужен
-        Object.assign(ws.tpl.v, { edition: chosen.edition, uiLang: chosen.lang, productKey: ' ' });
-      } else if (bundledEd.has(ws.tpl.v.edition)) {
-        delete ws.tpl.v.edition; delete ws.tpl.v.uiLang; delete ws.tpl.v.productKey;
-      }
-      if (vio.value.trim()) ws.tpl.v.virtioPath = vio.value.trim(); else delete ws.tpl.v.virtioPath;
-      saveWs();
-      if (!ws.tpl.v.winIsoPath) throw new Error('Укажите ISO Windows');
-      if (needVirtio && !ws.tpl.v.virtioPath && !confirm('Без virtio-win не будет общего буфера обмена и передачи файлов через агент (общая папка работать будет). Продолжить без него?')) return false;
-      const spec = localTplSpec(ws);
-      if (spec.net === 'gw' && !ws.vpn.outbounds.length) throw new Error('Для сети «через VPN-шлюз» добавьте VLESS-сервер или выберите в редакторе «Напрямую (NAT)»');
-      const t = await rpc('createTemplate', { spec });
-      await refresh();
-      startVm(t, true);
-    } }]);
-}
 
-/* ============================================================ пресеты: импорт/экспорт */
-function exportProfile(p) {
-  const name = `vmforge-profile-${String(getP(ws, p, 'name')).replace(/[^\w.-]+/g, '_')}.json`;
-  const blob = new Blob([JSON.stringify(exportProfiles([p]), null, 2)], { type: 'application/json' });
-  const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-}
-
-function importFiles(files) {
-  for (const file of files) {
-    const rd = new FileReader();
-    rd.onload = () => {
-      let j;
-      try { j = JSON.parse(rd.result); } catch (e) { return toast(`${file.name}: это не JSON`, true); }
-      ensureWs();
-      if (j.kind === 'vmforge-workspace') {
-        modal('Импорт проекта', h('p', { class: 'muted', style: 'margin:0' }, `«${file.name}»: пресетов ${(j.profiles || []).length}, VPN-серверов ${(j.vpn && j.vpn.outbounds || []).length}. Заменить проект в программе или добавить из него пресеты и серверы?`), [
-          { label: 'Отмена' },
-          { label: 'Добавить', fn: () => {
-            const have = new Set(ws.vpn.outbounds.map(o => obTag(ws, o)));
-            for (const o of migrateWs(clone(j)).vpn.outbounds) { o.id = R.uuid(); if (!have.has(obTag(ws, o))) ws.vpn.outbounds.push(o); }
-            const n = importProfilesInto(ws, j.profiles || []); saveWs(); render(); toast(`Добавлено пресетов: ${n}`);
-          } },
-          { label: 'Заменить', cls: 'primary', fn: () => { ws = migrateWs(j); saveWs(); render(); toast('Проект загружен'); } },
-        ]);
-      } else if (j.kind === 'vmforge-profiles' || j.kind === 'vmforge-profile' || Array.isArray(j)) {
-        const list = Array.isArray(j) ? j : j.profiles || (j.profile ? [j.profile] : []);
-        const n = importProfilesInto(ws, list); saveWs(); render(); toast(`Импортировано пресетов: ${n}`);
-      } else toast(`${file.name}: неизвестный формат`, true);
-    };
-    rd.readAsText(file);
+  // редакции и язык читаются прямо из ISO (sources\install.wim)
+  const ed = h('select', { disabled: true, onchange: () => sumUpd() });
+  const edText = h('input', { type: 'text', value: T('edition'), style: 'display:none', oninput: () => sumUpd() });
+  const isoState = h('small', { class: 'faint' });
+  let info = null, seq = 0;
+  const edition = () => info ? ed.value : edText.value.trim();
+  const lang = () => (info && info.language) || (chosen && chosen.lang) || T('uiLang');
+  async function readIso() {
+    const p = iso.value.trim(), my = ++seq;
+    info = null; ed.innerHTML = ''; ed.disabled = true; ed.style.display = ''; edText.style.display = 'none';
+    isoState.className = 'faint'; isoState.textContent = p ? 'Читаю ISO…' : 'Выберите ISO — редакции и язык определятся из него';
+    sumUpd();
+    if (!p) return;
+    try {
+      const r = await rpc('isoInfo', { path: p });
+      if (my !== seq) return;
+      info = r;
+      const want = [T('edition'), chosen && chosen.edition].filter(Boolean);
+      const pick = r.editions.find(e => want.includes(e.name)) || r.editions.find(e => / Pro$/.test(e.name)) || r.editions[0];
+      for (const e of r.editions) ed.append(h('option', { value: e.name, selected: e === pick }, e.displayName && e.displayName !== e.name ? `${e.displayName} (${e.name})` : e.name));
+      ed.disabled = false;
+      isoState.textContent = `В ISO редакций: ${r.editions.length} · язык ${r.language || 'не указан'} · ${fmtBytes(r.size)}`;
+    } catch (e) {
+      if (my !== seq) return;
+      isoState.className = 'err'; isoState.textContent = '✖ ' + e.message + ' — укажите редакцию вручную.';
+      ed.style.display = 'none'; edText.style.display = '';
+    }
+    sumUpd();
   }
+
+  const folder = folderField(ws.tpl.v.tplDir || vmsDirDefault(), () => ({ bytes: 25 * GB, max: (+T('diskSize') || 64) * GB, text: 'образ займёт' }), { title: 'Папка для диска образа', def: vmsDirDefault() });
+  const summary = h('div', { class: 'faint', style: 'font-size:12.5px' });
+  function sumUpd() {
+    const e = edition(), k = setupKeyFor(e);
+    summary.textContent = `Редакция: ${e || '—'} · язык ${lang() || 'спросит установщик'} · ключ установки: ${k ? 'общий ключ Microsoft (только выбирает редакцию, не активирует)' : 'не нужен'} · диск ${T('diskSize')} ГБ · ${T('cores')} ядра · ${gb(+T('memory'))} · сеть при подготовке: ${{ gw: 'через VPN-шлюз', nat: 'напрямую (NAT)', none: 'нет' }[T('tplNet')]}`;
+  }
+  readIso();
+  const needVirtio = localTplSpec(ws).needVirtio;
+  modal(redo ? `Переустановить образ «${redo.name}»` : 'Подготовить образ Windows', h('div', { class: 'form' },
+    h('p', { class: 'muted', style: 'margin:0' }, 'Windows установится сама: разметка диска, редакция, служебный пользователь, драйверы и агенты. Займёт 20–60 минут; окно установки можно смотреть, но ничего нажимать не нужно. В конце sysprep выключит машину — образ готов, и из него создаются все машины.'),
+    h('label', null, 'ISO Windows', bsel, isoRow),
+    h('label', null, 'Редакция', ed, edText, isoState),
+    h('label', null, 'ISO virtio-win (драйверы и агенты)', h('div', { class: 'frow' }, vio, pickVio, st.virtioIso ? null : dl)),
+    h('label', null, 'Где хранить диск образа', folder.el,
+      h('small', null, 'ISO нужен только на время установки — диск образа создаётся здесь, а не рядом с ISO. Машины по умолчанию хранят свои изменения в папке библиотеки.')),
+    summary,
+    h('div', null, h('a', { onclick: () => rpc('openEditor', { hash: '#page=tpl' }) }, 'Остальные параметры образа (диск, ядра, память, агенты) — в редакторе →'))),
+  [{ label: 'Отмена' }, { label: redo ? 'Переустановить' : 'Создать и запустить установку', cls: 'primary', fn: async () => {
+    const path = iso.value.trim(), e = edition();
+    if (!path) throw new Error('Укажите ISO Windows');
+    if (!e) throw new Error('Укажите редакцию Windows');
+    if (!folder.ok()) throw new Error('Не хватает места на диске для образа — выберите другую папку');
+    Object.assign(ws.tpl.v, { winIsoPath: path, edition: e, productKey: setupKeyFor(e) || ' ' });
+    if (lang()) ws.tpl.v.uiLang = lang(); else ws.tpl.v.uiLang = ' ';
+    if (vio.value.trim()) ws.tpl.v.virtioPath = vio.value.trim(); else delete ws.tpl.v.virtioPath;
+    if (folder.value && folder.value !== vmsDirDefault()) ws.tpl.v.tplDir = folder.value; else delete ws.tpl.v.tplDir;
+    saveWs();
+    if (needVirtio && !ws.tpl.v.virtioPath && !confirm('Без virtio-win не будет общего буфера обмена и передачи файлов через агент (общая папка работать будет). Продолжить без него?')) return false;
+    const spec = localTplSpec(ws);
+    spec.diskDir = ws.tpl.v.tplDir || '';
+    if (spec.net === 'gw' && !ws.vpn.outbounds.length) throw new Error('Для сети «через VPN-шлюз» добавьте VLESS-сервер или выберите в редакторе «Напрямую (NAT)»');
+    if (redo) await rpc('delete', { id: redo.id });
+    const t = await rpc('createTemplate', { spec });
+    await refresh();
+    startVm(t, true);
+  } }], { wide: true });
+}
+
+/* ============================================================ профили: импорт/экспорт */
+function exportProfile(p) {
+  ensureWs();
+  exportDialog(ws, [
+    { key: 'one', label: `Профиль «${getP(ws, p, 'name')}»`, what: { profiles: [p.id] }, file: `vmforge-profile-${ioSlug(getP(ws, p, 'name'))}.json` },
+    { key: 'profiles', label: `Все профили (${ws.profiles.length})`, what: { profiles: 'all' }, file: `vmforge-profiles-${ioStamp()}.json` },
+    { key: 'infra', label: 'Конфигурация инфраструктуры', sub: 'Сеть и общая папка, VPN-шлюз и серверы, золотой образ', what: { host: true, vpn: true, tpl: true }, file: `vmforge-infra-${ioStamp()}.json` },
+    { key: 'all', label: 'Всё сразу', sub: 'Инфраструктура и все профили', what: { host: true, vpn: true, tpl: true, profiles: 'all' }, file: `vmforge-all-${ioStamp()}.json` },
+  ], 'one');
+}
+
+const importFiles = files => importFilesWithPreview(ensureWs(), files, msg => { saveWs(); render(); toast(msg); });
+
+/* ============================================================ перенос машины целиком */
+function exportVmDialog(v) {
+  const base = v.kind === 'vm' && v.cloneKind === 'linked' ? byId(v.template) : null;
+  const bytes = (v.diskBytes || 0) + (base ? base.diskBytes || 0 : 0);
+  const name = 'vmf-key-' + Math.random().toString(36).slice(2);
+  const withKey = h('input', { type: 'radio', name, checked: true }), noKey = h('input', { type: 'radio', name });
+  const key = h('input', { type: 'text', class: 'mono', spellcheck: 'false' });
+  rpc('newKey').then(k => { key.value = k; });
+  const saved = h('input', { type: 'checkbox' }), risk = h('input', { type: 'checkbox' });
+  const keyBox = h('div', { class: 'keybox' },
+    h('div', { class: 'frow' }, key,
+      h('button', { type: 'button', class: 'small', onclick: async () => { key.value = await rpc('newKey'); } }, '🎲'),
+      h('button', { type: 'button', class: 'small', onclick: async () => { try { await navigator.clipboard.writeText(key.value); toast('Ключ скопирован'); } catch (e) { toast('Не удалось скопировать', true); } } }, 'Копировать')),
+    h('small', { class: 'faint' }, 'Можно ввести свой (не короче 8 символов). Файл шифруется AES-256-GCM; без ключа его не открыть, и восстановить ключ невозможно.'),
+    h('label', { class: 'chk' }, saved, 'Я сохранил ключ в надёжном месте'));
+  const riskBox = h('div', { class: 'banner warn', hidden: true },
+    h('b', null, 'Без ключа файл никак не защищён. '),
+    'Любой, к кому он попадёт, получит диск машины целиком: файлы, сохранённые пароли браузеров и программ, cookie и сессии, а также ключи VPN-серверов и пароли профиля. Передавайте такой файл только по надёжному каналу и удалите после переноса.',
+    h('label', { class: 'chk', style: 'margin-top:8px' }, risk, 'Понимаю риски, экспортировать без шифрования'));
+  const sw = () => { keyBox.hidden = !withKey.checked; riskBox.hidden = withKey.checked; };
+  withKey.onchange = noKey.onchange = sw;
+  const inclWs = h('input', { type: 'checkbox', checked: true });
+  const p = profById(v.profileId);
+  modal(`Экспорт машины «${v.name}»`, h('div', { class: 'form' },
+    h('p', { class: 'muted', style: 'margin:0' }, 'В один файл .vmfpack попадает всё, чтобы перенести систему на другой ПК точь-в-точь: диск со всеми данными и снимками, UEFI, параметры железа и Windows.',
+      base ? ` Машина — связанный клон, поэтому в файл войдёт и образ «${base.name}», на котором она основана.` : ''),
+    h('div', { class: 'faint' }, `Размер файла: около ${fmtBytes(bytes)}. Машина должна быть выключена.`),
+    h('div', { class: 'opts' },
+      h('label', { class: 'opt' }, withKey, h('span', null, h('b', null, 'Зашифровать ключом (рекомендуется)'), h('small', null, 'Импортировать можно будет только с этим ключом'))),
+      h('label', { class: 'opt' }, noKey, h('span', null, h('b', null, 'Без шифрования'), h('small', null, 'Файл откроется на любом ПК с VMForge')))),
+    keyBox, riskBox,
+    p ? h('label', { class: 'chk' }, inclWs, `Добавить профиль «${getP(ws, p, 'name')}» и VPN-серверы — чтобы на другом ПК машина сразу вышла в сеть`) : null),
+  [{ label: 'Отмена' }, { label: 'Экспортировать…', cls: 'primary', fn: async () => {
+    if (v.status !== 'stopped' || (base && base.status !== 'stopped')) throw new Error('Сначала выключите машину' + (base ? ' и образ' : ''));
+    let k = '';
+    if (withKey.checked) {
+      k = key.value.trim();
+      if (k.length < 8) throw new Error('Ключ — не короче 8 символов');
+      if (!saved.checked) throw new Error('Подтвердите, что ключ сохранён — без него файл не открыть');
+    } else if (!risk.checked) throw new Error('Отметьте, что понимаете риски экспорта без шифрования');
+    const workspace = p && inclWs.checked ? buildExport(ws, { host: true, vpn: true, profiles: [p.id] }, { secrets: true, passwords: true }) : null;
+    rpc('vmExport', { id: v.id, key: k, workspace })
+      .then(r => { if (r) toast(`Машина экспортирована: ${r.file}`); })
+      .catch(e => toast('Экспорт: ' + e.message, true));
+  } }]);
+}
+
+async function importVmDialog() {
+  const file = await rpc('pickFile', { title: 'Файл машины VMForge', filter: 'Машина VMForge (*.vmfpack)|*.vmfpack|Все файлы|*.*' });
+  if (!file) return;
+  let info;
+  try { info = JSON.parse(await rpc('vmPackInfo', { file })); } catch (e) { return toast(e.message, true); }
+  if (info.needKey) return askKey(file);
+  importVmPreview(file, '', info);
+}
+
+function askKey(file, wrong) {
+  const key = h('input', { type: 'password', class: 'mono', spellcheck: 'false', autocomplete: 'off' });
+  modal('Файл зашифрован', h('div', { class: 'form' },
+    h('p', { class: 'muted', style: 'margin:0' }, `«${file.split('\\').pop()}» защищён ключом. Введите ключ, который показали при экспорте.`),
+    wrong ? h('div', { class: 'err' }, wrong) : null,
+    h('label', null, 'Ключ', key)),
+  [{ label: 'Отмена' }, { label: 'Открыть', cls: 'primary', fn: async () => {
+    const k = key.value.trim();
+    if (!k) return false;
+    let info;
+    try { info = JSON.parse(await rpc('vmPackInfo', { file, key: k })); }
+    catch (e) { setTimeout(() => askKey(file, e.message)); return; }
+    setTimeout(() => importVmPreview(file, k, info));
+  } }]);
+}
+
+function importVmPreview(file, key, info) {
+  const isTpl = info.vmKind === 'template';
+  const haveBase = info.base && byId(info.base) && byId(info.base).state === 'ready';
+  const need = () => ({ bytes: haveBase ? Math.max(0, info.bytes - (byId(info.base).diskBytes || 0)) : info.bytes, text: 'займёт' });
+  const folder = folderField(vmsDirDefault(), need, { title: 'Папка для дисков', def: vmsDirDefault() });
+  const wsc = info.workspace && info.workspace.contents;
+  const profs = (wsc && wsc.profiles) || [], obs = (wsc && wsc.vpn && wsc.vpn.outbounds) || [];
+  const inclWs = h('input', { type: 'checkbox', checked: true });
+  const li = (b, t) => h('div', null, h('b', null, b + ': '), t);
+  modal('Импорт машины', h('div', { class: 'form' },
+    h('div', { class: 'imp' },
+      li(isTpl ? 'Образ Windows' : 'Машина', info.name),
+      info.base ? li('Основана на образе', `${info.baseName || info.base}` + (haveBase ? ' — такой образ уже есть, повторно копироваться не будет' : ' — будет импортирован вместе с ней')) : null,
+      li('Данные', fmtBytes(info.bytes) + ' (диск со всеми файлами и снимками)'),
+      li('Экспортирована', new Date(info.exported).toLocaleString('ru-RU') + (info.app ? ` · VMForge ${info.app}` : '')),
+      li('Шифрование', info.encrypted ? 'да, ключ подошёл' : 'нет')),
+    wsc ? h('label', { class: 'chk' }, inclWs, `Добавить из файла профиль (${profs.length}) и VPN-серверы (${obs.length}), которых здесь ещё нет`) : null,
+    h('label', null, 'Куда положить диск', folder.el)),
+  [{ label: 'Отмена' }, { label: 'Импортировать', cls: 'primary', fn: async () => {
+    if (!folder.ok()) throw new Error('Не хватает места в выбранной папке');
+    if (wsc && inclWs.checked) {
+      ensureWs();
+      const tmp = migrateWs({ vpn: clone(wsc.vpn || { v: {}, outbounds: [] }), profiles: [] });
+      const have = new Set(ws.vpn.outbounds.map(o => obTag(ws, o)));
+      for (const o of tmp.vpn.outbounds) { const t = obTag(tmp, o); if (!have.has(t)) ws.vpn.outbounds.push({ id: R.uuid(), v: Object.assign(clone(o.v), { tag: t }) }); }
+      for (const p of migrateWs({ profiles: clone(profs) }).profiles) if (!ws.profiles.some(q => q.id === p.id)) ws.profiles.push(p);
+      saveWs();
+    }
+    rpc('vmImport', { file, key, diskDir: folder.value === vmsDirDefault() ? '' : folder.value })
+      .then(v => { toast(`«${v.name}» импортирована`); refresh(); })
+      .catch(e => toast('Импорт: ' + e.message, true));
+  } }]);
 }
 
 /* ============================================================ настройки */
@@ -315,7 +543,7 @@ function settingsDialog() {
   const sel = (v, opts) => h('select', null, opts.map(([k, l]) => h('option', { value: k, selected: k === v }, l)));
   const f = {
     qemuDir: inp(s.qemuDir, st.qemu || 'C:\\Program Files\\qemu'),
-    libraryDir: inp(s.libraryDir, st.library),
+    libraryDir: folderField(s.libraryDir || st.library, null, { title: 'Папка библиотеки' }),
     accel: sel(s.accel, [['auto', 'Авто: WHPX, если доступно, иначе без ускорения'], ['whpx', 'Только WHPX (Windows Hypervisor Platform)'], ['tcg', 'Без ускорения (TCG, очень медленно)']]),
     cpuModel: inp(s.cpuModel, 'max'),
     windowMode: sel(s.windowMode, [['window', 'В окне'], ['fullscreen', 'Во весь экран']]),
@@ -332,8 +560,8 @@ function settingsDialog() {
   modal('Настройки', h('div', { class: 'form two' },
     h('h4', null, 'QEMU и библиотека'),
     L('Папка QEMU', h('div', { class: 'frow' }, f.qemuDir, browse(f.qemuDir)), st.qemu ? 'Найден: ' + st.qemu : 'QEMU не найден'),
-    L('Папка библиотеки (диски, образы)', h('div', { class: 'frow' }, f.libraryDir, browse(f.libraryDir)), 'Нужно место: образ Windows ~15–25 ГБ, каждая машина хранит только свои изменения.'),
-    L('Ускорение', f.accel), L('Базовая модель CPU QEMU', f.cpuModel, 'max — все возможности процессора. Название CPU из пресета подставляется поверх (model-id).'),
+    h('label', { class: 'span2' }, 'Папка библиотеки (записи машин, диски по умолчанию, VPN-шлюз)', f.libraryDir.el, h('small', null, 'Образ Windows занимает ~20–25 ГБ, связанный клон — от 3 ГБ и растёт по мере работы. Для отдельного образа или машины папку можно выбрать при создании.')),
+    L('Ускорение', f.accel), L('Базовая модель CPU QEMU', f.cpuModel, 'max — все возможности процессора. Название CPU из профиля подставляется поверх (model-id).'),
     h('h4', null, 'Экран машины'),
     L('Режим окна при подключении', f.windowMode), L('Масштаб', f.scale), L('Буфер обмена', f.clipboardMode),
     h('h4', null, 'Файлы и выход'),
@@ -401,21 +629,21 @@ function render() {
   main.innerHTML = '';
   if (!st) return;
   const jb = jobBar(); if (jb) main.append(jb);
-  if (!banners(main)) { main.append(presetSection()); return; }
+  if (!banners(main)) { main.append(profileSection()); return; }
 
   const vms = vmsOf(), tpls = tplsOf();
 
   // ---- первый запуск: шаги
   if (lib && !vms.length) {
-    const hasTpl = tpls.some(t => t.state === 'ready'), hasPreset = !!(ws && ws.profiles.length), hasVpn = !!(ws && ws.vpn.outbounds.length);
+    const hasTpl = tpls.some(t => t.state === 'ready'), hasProfile = !!(ws && ws.profiles.length), hasVpn = !!(ws && ws.vpn.outbounds.length);
     const step = (done, title, text, btn) => h('div', { class: 'step' + (done ? ' done' : '') }, h('div', { class: 'num' }, done ? '✓' : ''), h('div', null, h('b', null, title), h('div', { class: 'muted' }, text)), btn);
     main.append(h('div', { class: 'card' },
       h('h2', null, 'Как начать'),
       h('div', { class: 'steps2' },
         step(hasVpn, '1. VLESS-сервер', 'Вставьте ссылку vless:// — через него машины выходят в интернет. Другого выхода у них нет.', h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#page=vpn' }) }, 'Открыть')),
-        step(hasPreset, '2. Пресет', 'Железо (CPU, SMBIOS, диск, MAC), Windows (имя ПК, пользователь, регион) и VPN-выход.', h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#new' }) }, '+ Пресет')),
+        step(hasProfile, '2. Профиль', 'Железо (CPU, SMBIOS, диск, MAC), Windows (имя ПК, пользователь, регион) и VPN-выход.', h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#new' }) }, '+ Профиль')),
         step(hasTpl, '3. Образ Windows', 'Один раз: автоматическая установка из ISO, 20–60 минут.', h('button', { type: 'button', class: 'small', onclick: newTemplateDialog }, '+ Образ')),
-        step(false, '4. Машина', 'Из пресета и образа за секунды. Окно программы становится её экраном.', h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog() }, '+ Машина')))));
+        step(false, '4. Машина', 'Из профиля и образа за секунды. Окно программы становится её экраном.', h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog() }, '+ Машина')))));
   }
 
   // ---- последняя запущенная
@@ -437,9 +665,10 @@ function render() {
   }
 
   // ---- машины
-  const search = h('input', { type: 'text', placeholder: 'Поиск по имени, IP, пресету…', value: filter, oninput: e => { filter = e.target.value; renderList(); } });
+  const search = h('input', { type: 'text', placeholder: 'Поиск по имени, IP, профилю…', value: filter, oninput: e => { filter = e.target.value; renderList(); } });
   main.append(h('div', { class: 'sechead' },
     h('h2', null, 'Виртуальные машины'), vms.length > 4 ? search : null,
+    h('button', { type: 'button', class: 'small', title: 'Машина или образ из файла .vmfpack — со всеми данными', onclick: importVmDialog }, '📦 Импорт машины…'),
     h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog() }, '+ Новая машина')));
   const listBox = h('div', { class: 'list' });
   main.append(listBox);
@@ -461,7 +690,7 @@ function render() {
           h('span', { class: 'faint' }, `${v.vcpu} vCPU · ${gb(v.memory)}`),
           v.share ? h('span', { class: 'faint', title: 'Общая папка' }, `📁 ${v.shareLetter}:`) : null,
           run && (v.netRx || v.netTx) ? h('span', { class: 'faint', title: 'Сетевых кадров через коммутатор: от машины / к машине' }, `⇅ ${v.netRx}/${v.netTx}`) : null,
-          v.pending ? h('span', { class: 'badge', title: 'При первом запуске Windows применит настройки пресета' }, 'первый запуск') : null),
+          v.pending ? h('span', { class: 'badge', title: 'При первом запуске Windows применит настройки профиля' }, 'первый запуск') : null),
         h('div', { class: 'st' }, stText(v.status), v.accel === 'tcg' ? h('div', { class: 'warn' }, 'без ускорения') : null),
         h('div', { class: 'acts' },
           b ? h('span', { class: 'spin' }) : null,
@@ -473,7 +702,7 @@ function render() {
 
   main.append(gatewaySection());
   main.append(templateSection());
-  main.append(presetSection());
+  main.append(profileSection());
   main.scrollTop = scroll;
 }
 
@@ -530,7 +759,7 @@ function templateSection() {
     list.append(h('div', { class: 'row vmrow' },
       h('span', { class: 'dot ' + t.status }),
       h('div', { class: 'nm' }, t.name, h('small', null, t.edition || '')),
-      h('div', { class: 'info' }, h('span', { class: 'faint' }, `диск ${fmtBytes(t.diskBytes)}`), users ? h('span', { class: 'faint' }, `машин: ${users}`) : null, t.accel === 'tcg' ? h('span', { class: 'warn' }, 'без ускорения') : null),
+      h('div', { class: 'info' }, h('span', { class: 'faint', title: t.diskPath || '' }, `диск ${fmtBytes(t.diskBytes)}`), users ? h('span', { class: 'faint' }, `машин: ${users}`) : null, t.accel === 'tcg' ? h('span', { class: 'warn' }, 'без ускорения') : null),
       h('div', { class: 'st' }, stt),
       h('div', { class: 'acts' },
         b ? h('span', { class: 'spin' }) : null,
@@ -540,6 +769,7 @@ function templateSection() {
           { label: '■ Выключить принудительно', fn: () => vmAction(t, 'poweroff', 'выключен'), dis: !run },
           { label: '📄 Журнал QEMU', fn: () => logDialog(t) },
           { label: '📁 Папка образа', fn: () => rpc('openFolder', { what: 'vm', id: t.id }) },
+          t.state === 'ready' ? { label: '📦 Экспорт образа целиком…', fn: () => exportVmDialog(t), dis: run } : { label: '⚙ Переустановить с другими параметрами…', fn: () => newTemplateDialog(t), dis: run },
           { label: '✎ Переименовать…', fn: () => renameDialog(t) },
           '-',
           { label: '🗑 Удалить…', fn: () => deleteDialog(t), dis: run || users > 0 },
@@ -548,16 +778,16 @@ function templateSection() {
   return box;
 }
 
-function presetSection() {
+function profileSection() {
   const box = h('div');
   box.append(h('div', { class: 'sechead' },
-    h('h2', null, 'Пресеты'),
-    h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#new' }) }, '+ Новый пресет'),
+    h('h2', null, 'Профили'),
+    h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#new' }) }, '+ Новый профиль'),
     h('button', { type: 'button', class: 'small', onclick: () => $('#file').click() }, 'Импорт…')));
   const list = h('div', { class: 'list' });
   box.append(list);
   if (!ws || !ws.profiles.length) {
-    list.append(h('div', { class: 'empty' }, 'Пресетов пока нет. Создайте их в редакторе или перетащите сюда JSON-файл с пресетами.'));
+    list.append(h('div', { class: 'empty' }, 'Профилей пока нет. Создайте их в редакторе или перетащите сюда файл .json с профилями.'));
     return box;
   }
   for (const p of ws.profiles) {
@@ -590,11 +820,10 @@ document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => {
   e.preventDefault(); dragDepth = 0; $('#drop').hidden = true;
   const files = [...e.dataTransfer.files].filter(f => /\.json$/i.test(f.name));
-  if (files.length) importFiles(files); else if (e.dataTransfer.files.length) toast('Сюда можно перетащить только пресеты (.json). Файлы для машины перетаскивайте в окно её экрана.', true);
+  if (files.length) importFiles(files); else if (e.dataTransfer.files.length) toast('Сюда можно перетащить только профили и настройки (.json). Машину (.vmfpack) импортируйте кнопкой «Импорт машины…», а файлы для машины перетаскивайте в окно её экрана.', true);
 });
 document.addEventListener('keydown', e => { if (e.key === 'F5') { e.preventDefault(); refresh(); } });
 
-window.addEventListener('storage', e => { if (e.key === LS_KEY) { ws = loadWs(); render(); } });
 on('activated', () => { ws = loadWs(); refresh(); });
 on('library', () => refresh());
 on('vmStatus', () => refresh());
