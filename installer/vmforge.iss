@@ -54,7 +54,7 @@ ShowLanguageDialog=no
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Tasks]
-Name: "qemu"; Description: "Установить QEMU {#QemuVersion} — движок виртуальных машин (скачается ~200 МБ с qemu.weilnetz.de, на диске ~300 МБ)"; Check: not QemuFound
+Name: "qemu"; Description: "Установить QEMU {#QemuVersion} — движок виртуальных машин (скачается ~200 МБ с qemu.weilnetz.de, на диске ~200 МБ)"; Check: not QemuFound
 Name: "whpx"; Description: "Включить аппаратное ускорение WHPX (компонент Windows; один запрос прав администратора, затем перезагрузка)"; Check: not WhpxEnabled
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
