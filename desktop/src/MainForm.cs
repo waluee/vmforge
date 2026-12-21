@@ -167,7 +167,17 @@ public sealed class MainForm : Form
         };
     }
 
-    string VirtioIso => Path.Combine(engine.ImagesDir, "virtio-win.iso");
+    // Свой образ в библиотеке, иначе тот, что положил установщик в {app}\drivers.
+    string VirtioIso
+    {
+        get
+        {
+            var lib = Path.Combine(engine.ImagesDir, "virtio-win.iso");
+            var bundled = Path.Combine(AppContext.BaseDirectory, "drivers", "virtio-win.iso");
+            return !File.Exists(lib) && File.Exists(bundled) ? bundled : lib;
+        }
+    }
+    string VirtioDownloadPath => Path.Combine(engine.ImagesDir, "virtio-win.iso");
 
     object LibraryView() => new
     {
@@ -389,9 +399,9 @@ public sealed class MainForm : Form
             Directory.CreateDirectory(engine.ImagesDir);
             using var http = new HttpClient { Timeout = TimeSpan.FromHours(3) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("VMForge-Desktop");
-            var part = VirtioIso + ".part";
+            var part = VirtioDownloadPath + ".part";
             await Downloader.Get(http, url, part, (d, t) => BeginInvoke(() => Event("job", new { id = "virtio", title = "virtio-win.iso", done = d, total = t })));
-            File.Move(part, VirtioIso, true);
+            File.Move(part, VirtioDownloadPath, true);
             BeginInvoke(() => { Event("job", new { id = "virtio", title = "virtio-win.iso", finished = true }); Event("library"); });
         }
         catch (Exception e)

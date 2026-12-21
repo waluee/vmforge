@@ -40,7 +40,13 @@ jobs:
           New-Item -ItemType Directory -Force installer/tools | Out-Null
           Copy-Item "$env:ProgramFiles\7-Zip\7z.exe", "$env:ProgramFiles\7-Zip\7z.dll" installer/tools/
           Copy-Item "$env:ProgramFiles\7-Zip\License.txt" installer/tools/7z-License.txt
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ steps.ver.outputs.version }}" installer/vmforge.iss
+          # Fedora не публикует SHA256 самого ISO: скачиваем закреплённую версию и вшиваем хэш в установщик
+          $vurl = (Select-String -Path installer/vmforge.iss -Pattern '#define VirtioUrl "([^"]+)"').Matches[0].Groups[1].Value
+          Invoke-WebRequest $vurl -OutFile "$env:RUNNER_TEMP\virtio-win.iso"
+          $vsha = (Get-FileHash "$env:RUNNER_TEMP\virtio-win.iso" -Algorithm SHA256).Hash.ToLower()
+          "virtio-win: $vurl`nSHA256 $vsha ({0:N0} байт)" -f (Get-Item "$env:RUNNER_TEMP\virtio-win.iso").Length
+          Remove-Item "$env:RUNNER_TEMP\virtio-win.iso"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ steps.ver.outputs.version }}" "/DVirtioSha256=$vsha" installer/vmforge.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC: $LASTEXITCODE" }
           Get-ChildItem dist-installer
 
@@ -48,10 +54,11 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem dist-installer/VMForge-Setup-*.exe | Select-Object -First 1).FullName
-          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=qemu', "/LOG=$PWD\setup.log" -Wait
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=qemu,virtio', "/LOG=$PWD\setup.log" -Wait
           $dir = "$env:LOCALAPPDATA\Programs\VMForge"
           if (-not (Test-Path "$dir\VMForge.exe")) { Get-Content setup.log -Tail 60; throw 'VMForge.exe не установлен' }
           if (-not (Test-Path "$dir\qemu\qemu-system-x86_64.exe")) { Get-Content setup.log -Tail 60; Get-ChildItem "$dir\qemu" -ErrorAction SilentlyContinue | Select-Object -First 30; throw 'QEMU не распакован' }
+          if ((Get-Item "$dir\drivers\virtio-win.iso" -ErrorAction SilentlyContinue).Length -lt 500MB) { Get-Content setup.log -Tail 60; throw 'virtio-win.iso не установлен' }
           & "$dir\qemu\qemu-system-x86_64.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'qemu-system не запускается' }
           & "$dir\qemu\qemu-img.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'qemu-img не запускается' }
           # устройства и прошивки, которые использует VMForge, должны загружаться

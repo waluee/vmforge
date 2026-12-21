@@ -1,4 +1,4 @@
-﻿; Установщик VMForge: программа + QEMU + WebView2 + (по желанию) компонент Windows WHPX.
+﻿; Установщик VMForge: программа + QEMU + драйверы virtio-win + WebView2 + (по желанию) компонент Windows WHPX.
 ; Сборка: ISCC.exe /DAppVersion=2.0.0 installer\vmforge.iss  (нужны desktop\publish\VMForge.exe и installer\tools\7z.exe, 7z.dll, 7z-License.txt)
 ;
 ; Режимы: «Только для меня» — без прав администратора, в %LOCALAPPDATA%\Programs\VMForge;
@@ -16,6 +16,12 @@
 #define QemuVersion "11.2.0"
 #define QemuUrl "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe"
 #define QemuSha256 "43314f79211c787b33cbee2647fd7dadeb95d805643c34613279663177a1e64a"
+#define VirtioVersion "0.1.302"
+#define VirtioUrl "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso"
+; SHA256 образа подставляет CI (/DVirtioSha256=…): Fedora не публикует хэш самого ISO.
+#ifndef VirtioSha256
+  #define VirtioSha256 ""
+#endif
 #define WebView2Url "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 #define WebView2Guid "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 ; if ((Get-CimInstance Win32_OptionalFeature -Filter "Name='HypervisorPlatform'").InstallState -eq 1) { exit 0 } else { exit 1 }
@@ -55,6 +61,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Tasks]
 Name: "qemu"; Description: "Установить QEMU {#QemuVersion} — движок виртуальных машин (скачается ~200 МБ с qemu.weilnetz.de, на диске ~200 МБ)"; Check: not QemuFound
+Name: "virtio"; Description: "Скачать драйверы virtio-win {#VirtioVersion} — диск, сеть, буфер обмена и перетаскивание файлов в гостевой Windows (~880 МБ с fedorapeople.org)"; Check: not VirtioFound
 Name: "whpx"; Description: "Включить аппаратное ускорение WHPX (компонент Windows; один запрос прав администратора, затем перезагрузка)"; Check: not WhpxEnabled
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
@@ -74,6 +81,7 @@ Filename: "{app}\VMForge.exe"; Description: "{cm:LaunchProgram,VMForge}"; Flags:
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\qemu"
+Type: filesandordirs; Name: "{app}\drivers"
 Type: dirifempty; Name: "{app}\licenses"
 Type: dirifempty; Name: "{app}"
 
@@ -87,6 +95,11 @@ begin
   Result := FileExists(ExpandConstant('{app}\qemu\qemu-system-x86_64.exe'))
     or FileExists(ExpandConstant('{commonpf64}\qemu\qemu-system-x86_64.exe'))
     or FileExists(ExpandConstant('{localappdata}\Programs\qemu\qemu-system-x86_64.exe'));
+end;
+
+function VirtioFound: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\drivers\virtio-win.iso'));
 end;
 
 function WhpxEnabled: Boolean;
@@ -136,6 +149,11 @@ begin
     DownloadPage.Add('{#QemuUrl}', 'qemu-setup.exe', '{#QemuSha256}');
     Need := True;
   end;
+  if WizardIsTaskSelected('virtio') then
+  begin
+    DownloadPage.Add('{#VirtioUrl}', 'virtio-win.iso', '{#VirtioSha256}');
+    Need := True;
+  end;
   if GetWebView2 then
   begin
     DownloadPage.Add('{#WebView2Url}', 'webview2-setup.exe', '');
@@ -149,7 +167,7 @@ begin
     except
       if not DownloadPage.AbortedByUser then
         SuppressibleMsgBox('Не удалось скачать компоненты: ' + GetExceptionMessage + #13#10#13#10 +
-          'Проверьте интернет и нажмите «Установить» ещё раз, либо вернитесь и снимите галочку «Установить QEMU».', mbCriticalError, MB_OK, IDOK);
+          'Проверьте интернет и нажмите «Установить» ещё раз, либо вернитесь и снимите галочки загружаемых компонентов.', mbCriticalError, MB_OK, IDOK);
       Result := False;
     end;
   finally
@@ -175,6 +193,19 @@ begin
     SuppressibleMsgBox('Не удалось распаковать QEMU (код ' + IntToStr(Rc) + '). Установите QEMU вручную с qemu.weilnetz.de.', mbError, MB_OK, IDOK)
   else if not FileExists(Dest + '\qemu-system-x86_64.exe') then
     SuppressibleMsgBox('QEMU распакован, но qemu-system-x86_64.exe не найден. Установите QEMU вручную с qemu.weilnetz.de.', mbError, MB_OK, IDOK);
+end;
+
+procedure InstallVirtio;
+var
+  Src, Dest: String;
+begin
+  WizardForm.StatusLabel.Caption := 'Копирование драйверов virtio-win…';
+  Src := ExpandConstant('{tmp}\virtio-win.iso');
+  Dest := ExpandConstant('{app}\drivers\virtio-win.iso');
+  ForceDirectories(ExtractFileDir(Dest));
+  DeleteFile(Dest);
+  if not RenameFile(Src, Dest) and not FileCopy(Src, Dest, False) then
+    SuppressibleMsgBox('Не удалось сохранить virtio-win.iso в ' + Dest + '. Его можно скачать позже в программе.', mbError, MB_OK, IDOK);
 end;
 
 procedure InstallWebView2;
@@ -207,6 +238,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then Exit;
   if WizardIsTaskSelected('qemu') then InstallQemu;
+  if WizardIsTaskSelected('virtio') then InstallVirtio;
   if GetWebView2 then InstallWebView2;
   if WizardIsTaskSelected('whpx') then EnableWhpx;
 end;
