@@ -288,7 +288,8 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Need: Boolean;
-  FreeMb, TotalMb: Cardinal;
+  FreeB, TotalB, NeedMb, FreeMb: Int64;
+  Drive: String;
 begin
   Result := True;
   if CurPageID <> wpReady then Exit;
@@ -332,13 +333,19 @@ begin
   end;
   if not Need then Exit;
   { файлы сначала скачиваются во временную папку, затем переносятся в папку программы }
-  if GetSpaceOnDisk(ExtractFileDrive(ExpandConstant('{tmp}')), True, FreeMb, TotalMb) and (FreeMb < DownloadMb + 1024) then
-    if SuppressibleMsgBox(Format('Для загрузок нужно около %d ГБ свободного места на диске %s, а свободно %d ГБ. Продолжить?', [
-      Integer((DownloadMb + 1023) div 1024), ExtractFileDrive(ExpandConstant('{tmp}')), FreeMb div 1024]), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
-    begin
-      Result := False;
-      Exit;
-    end;
+  Drive := AddBackslash(ExtractFileDrive(ExpandConstant('{tmp}')));
+  NeedMb := DownloadMb + 1024;
+  if GetSpaceOnDisk64(Drive, FreeB, TotalB) then
+  begin
+    FreeMb := FreeB div 1048576;
+    if FreeMb < NeedMb then
+      if SuppressibleMsgBox('Для загрузок нужно около ' + IntToStr(Integer(NeedMb div 1024)) + ' ГБ свободного места на диске ' + Drive +
+        ', а свободно ' + IntToStr(Integer(FreeMb div 1024)) + ' ГБ. Продолжить?', mbConfirmation, MB_YESNO, IDNO) <> IDYES then
+      begin
+        Result := False;
+        Exit;
+      end;
+  end;
   DownloadPage.Show;
   try
     try
@@ -374,7 +381,7 @@ begin
     SuppressibleMsgBox('QEMU распакован, но qemu-system-x86_64.exe не найден. Установите QEMU вручную с qemu.weilnetz.de.', mbError, MB_OK, IDOK);
 end;
 
-{ Перенести скачанный файл из {tmp} в папку программы }
+{ Перенести скачанный файл из временной папки в папку программы }
 procedure Place(FileName, SubDir, Title: String);
 var
   Src, Dest: String;
