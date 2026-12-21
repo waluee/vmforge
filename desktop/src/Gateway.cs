@@ -321,7 +321,23 @@ public static class Downloader
 {
     public static async Task Get(HttpClient http, string url, string file, Action<long, long> progress)
     {
-        using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        // .NET не идёт по редиректу https → http (так делает, например, fedorapeople.org):
+        // проходим цепочку сами и возвращаем схему https.
+        var uri = new Uri(url);
+        HttpResponseMessage resp;
+        for (int hop = 0; ; hop++)
+        {
+            resp = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
+            int code = (int)resp.StatusCode;
+            if (code < 300 || code > 399 || resp.Headers.Location is null) break;
+            if (hop >= 10) { resp.Dispose(); throw new HttpRequestException("слишком много перенаправлений: " + url); }
+            var next = resp.Headers.Location.IsAbsoluteUri ? resp.Headers.Location : new Uri(uri, resp.Headers.Location);
+            if (uri.Scheme == Uri.UriSchemeHttps && next.Scheme == Uri.UriSchemeHttp)
+                next = new UriBuilder(next) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri;
+            resp.Dispose();
+            uri = next;
+        }
+        using var _resp = resp;
         resp.EnsureSuccessStatusCode();
         long total = resp.Content.Headers.ContentLength ?? -1, done = 0;
         await using var src = await resp.Content.ReadAsStreamAsync();

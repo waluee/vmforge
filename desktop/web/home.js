@@ -230,7 +230,7 @@ function newTemplateDialog() {
   const vio = h('input', { type: 'text', value: T('virtioPath') || st.virtioIso || '', placeholder: 'не обязательно, но нужно для буфера обмена и перетаскивания' });
   const pick = (inp, title) => h('button', { type: 'button', class: 'small', onclick: async () => { const f = await rpc('pickFile', { title, filter: 'Образ диска (*.iso)|*.iso|Все файлы|*.*' }); if (f) inp.value = f; } }, 'Выбрать…');
   const needVirtio = localTplSpec(ws).needVirtio;
-  const dl = h('button', { type: 'button', class: 'small', onclick: async () => { await rpc('downloadVirtio'); toast('virtio-win.iso скачивается (~700 МБ) — прогресс вверху окна. Когда закончится, откройте этот диалог снова.'); } }, 'Скачать (~700 МБ)');
+  const dl = h('button', { type: 'button', class: 'small', onclick: async () => { await rpc('downloadVirtio'); toast('virtio-win.iso скачивается (~880 МБ) — прогресс вверху окна. Когда закончится, откройте этот диалог снова.'); } }, 'Скачать (~880 МБ)');
   modal('Подготовить образ Windows', h('div', { class: 'form' },
     h('p', { class: 'muted', style: 'margin:0' }, 'Windows установится сама по ответам из редактора (раздел «Золотой образ»): редакция, язык, служебный пользователь, драйверы и агенты. Займёт 20–60 минут; окно установки можно смотреть, но ничего нажимать не нужно. В конце sysprep выключит машину — образ готов.'),
     h('label', null, 'ISO Windows 10/11', h('div', { class: 'frow' }, iso, pick(iso, 'ISO Windows'))),
