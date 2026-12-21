@@ -333,8 +333,8 @@ begin
   if not Need then Exit;
   { файлы сначала скачиваются во временную папку, затем переносятся в папку программы }
   if GetSpaceOnDisk(ExtractFileDrive(ExpandConstant('{tmp}')), True, FreeMb, TotalMb) and (FreeMb < DownloadMb + 1024) then
-    if SuppressibleMsgBox(Format('Для загрузок нужно около %d ГБ свободного места на диске %s, а свободно %d ГБ. Продолжить?',
-      [Integer((DownloadMb + 1023) div 1024), ExtractFileDrive(ExpandConstant('{tmp}')), FreeMb div 1024]), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
+    if SuppressibleMsgBox(Format('Для загрузок нужно около %d ГБ свободного места на диске %s, а свободно %d ГБ. Продолжить?', [
+      Integer((DownloadMb + 1023) div 1024), ExtractFileDrive(ExpandConstant('{tmp}')), FreeMb div 1024]), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
     begin
       Result := False;
       Exit;
