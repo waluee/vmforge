@@ -1,0 +1,39 @@
+name: VMForge Desktop
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['desktop/**', 'js/**', 'css/**', 'index.html', 'templates/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Собрать VMForge.exe
+        shell: pwsh
+        run: ./desktop/publish.ps1 -Out dist-desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VMForge-win-x64
+          path: dist-desktop/VMForge.exe
+
+      - name: Релиз
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item dist/vmforge.html dist-desktop/vmforge.html
+          gh release create "${{ github.ref_name }}" dist-desktop/VMForge.exe dist-desktop/vmforge.html --title "VMForge ${{ github.ref_name }}" --generate-notes

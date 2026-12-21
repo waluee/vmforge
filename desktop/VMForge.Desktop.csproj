@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>VMForge</AssemblyName>
+    <RootNamespace>VMForge.Desktop</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>VMForge Desktop</Product>
+    <Description>Запуск и консоль тестовых ВМ Proxmox, редактор пресетов VMForge</Description>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
+    <!-- WebView2 тянет сборку для WPF; в WinForms-приложении конфликт WindowsBase безвреден -->
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+  </ItemGroup>
+
+  <!-- Интерфейс встраивается в exe: страницы приложения, noVNC и редактор VMForge из корня репозитория. -->
+  <ItemGroup>
+    <EmbeddedResource Include="web\**\*" LogicalName="web/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\index.html" LogicalName="web/editor/index.html" />
+    <EmbeddedResource Include="..\css\**\*" LogicalName="web/editor/css/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\js\**\*" LogicalName="web/editor/js/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

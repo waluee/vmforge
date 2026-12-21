@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>VMForge — экран ВМ</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <div id="bar">
+    <div class="left">
+      <button id="b-back" class="ghost" type="button" title="Отключиться и вернуться к списку">←</button>
+      <span id="st" class="dot"></span>
+      <b id="title">…</b>
+    </div>
+    <div class="mid">
+      <label title="Как показывать экран ВМ">
+        <select id="scale">
+          <option value="fit">Вписать в окно</option>
+          <option value="real">1:1</option>
+          <option value="remote">Разрешение ВМ = окно</option>
+        </select>
+      </label>
+      <label title="Общий буфер обмена между этим ПК и ВМ">📋
+        <select id="clip">
+          <option value="both">Буфер: в обе стороны</option>
+          <option value="toVm">Буфер: ПК → ВМ</option>
+          <option value="fromVm">Буфер: ВМ → ПК</option>
+          <option value="off">Буфер: выключен</option>
+        </select>
+      </label>
+      <button id="b-type" type="button" title="Напечатать текст из буфера обмена ПК как ввод с клавиатуры (только латиница, раскладка EN в ВМ) — работает без агента">⌨ Напечатать</button>
+      <button id="b-files" type="button" title="Передать файлы в ВМ (или перетащите их в окно)">📁 Файлы</button>
+      <button id="b-cad" type="button" title="Отправить Ctrl+Alt+Del">Ctrl+Alt+Del</button>
+      <button id="b-power" type="button" title="Питание">⏻</button>
+    </div>
+    <div class="right">
+      <button id="b-pin" class="ghost" type="button" title="Закрепить панель" hidden>📌</button>
+      <button id="b-full" type="button" title="Полный экран / окно (Ctrl+Alt+Enter)">⛶ Полный экран</button>
+    </div>
+  </div>
+  <div id="grip" title="Панель (Ctrl+Alt+Enter — выйти из полного экрана)"></div>
+  <div id="screen"></div>
+  <div id="overlay"><div class="box"><div class="spin"></div><div id="ov-text">Подключение…</div><div id="ov-btns"></div></div></div>
+  <div id="drop" hidden><div><div class="big">Отпустите, чтобы передать в ВМ</div><div id="drop-dest" class="muted"></div></div></div>
+  <div id="upload" hidden><div id="up-text"></div><div class="bar"><i id="up-bar"></i></div></div>
+  <div id="toast"></div>
+  <script src="bridge.js"></script>
+  <script type="module" src="console.js"></script>
+</body>
+</html>

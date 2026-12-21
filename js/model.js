@@ -144,7 +144,8 @@ const TPL_FIELDS = [
   { k: 'drvScsi', l: 'Драйвер VirtIO SCSI', t: 'chk', d: ctx => ctx.T('diskBus') === 'scsi' || ctx.ws.profiles.some(p => ctx.P(p, 'diskBus') === 'scsi') },
   { k: 'drvGpu', l: 'Драйвер VirtIO GPU', t: 'chk', d: ctx => ctx.ws.profiles.some(p => ctx.P(p, 'vga') === 'virtio') },
   { k: 'virtiofs', l: 'WinFsp + служба virtiofs', t: 'chk', d: ctx => ctx.H('shareOn'), h: 'Общая папка появится в гостях как диск. WinFsp скачивается при подготовке образа (через VPN-шлюз).' },
-  { k: 'qga', l: 'QEMU Guest Agent', t: 'chk', d: false, h: 'Удобен (корректное выключение, IP в интерфейсе), но его служба явно выдаёт виртуальную машину.' },
+  { k: 'qga', l: 'QEMU Guest Agent', t: 'chk', d: false, h: 'Удобен (корректное выключение, IP в интерфейсе), но его служба явно выдаёт виртуальную машину. Нужен для перетаскивания файлов в окно VMForge Desktop без общей папки.' },
+  { k: 'spiceAgent', l: 'Агент буфера обмена (spice-vdagent)', t: 'chk', d: true, h: 'Нужен для общего буфера обмена (clipboard=vnc). Скачивается с spice-space.org при подготовке образа (через VPN-шлюз).' },
   { k: 'noUpdates', l: 'Отключить автообновления Windows', t: 'chk', d: true, h: 'Образ остаётся неизменным, меньше фонового трафика.' },
   { k: 'noTelemetry', l: 'Минимизировать телеметрию', t: 'chk', d: true },
   { k: 'highPerf', l: 'Схема питания «Высокая производительность», без гибернации', t: 'chk', d: true },
@@ -225,6 +226,7 @@ const PROFILE_FIELDS = {
     { g: 'Видео' },
     { k: 'vga', l: 'Видеоадаптер', t: 'sel', d: 'std', opts: [['std', 'Standard VGA (без драйверов)'], ['virtio', 'VirtIO GPU'], ['qxl', 'QXL (SPICE)'], ['none', 'Нет (только проброс GPU)']] },
     { k: 'vram', l: 'Видеопамять, МБ', t: 'num', d: 32, show: ctx => ctx.g('vga') !== 'none' },
+    { k: 'vncClip', l: 'Буфер обмена через консоль', t: 'chk', d: true, show: ctx => ctx.g('vga') !== 'none', h: 'clipboard=vnc (Proxmox 8.1+): общий буфер обмена в окне VMForge Desktop и в консоли Proxmox. В госте нужен spice-vdagent (раздел «Золотой образ»).' },
     { k: 'gpuPreset', l: 'Видимая модель GPU', t: 'sel', d: ctx => ctx.pr.gpu, opts: () => Object.entries(GPU_PRESETS).map(([k, x]) => [k, x.name || '(не менять)']) },
     { k: 'gpuName', l: 'Название в диспетчере устройств', t: 'text', d: ctx => GPU_PRESETS[ctx.g('gpuPreset')]?.name || '', w: 2, h: 'Косметика: меняется имя драйвера в реестре. Программы, читающие название через WMI/реестр, увидят его. 3D-возможностей это не добавляет.' },
     { g: 'Проброс реальной видеокарты (необязательно)' },
@@ -283,6 +285,35 @@ function nextFree(ws, key, from, to) {
   }));
   for (let i = from; i <= to; i++) if (!used.has(i)) return i;
   return from;
+}
+
+function migrateWs(j) {
+  j.kind = 'vmforge-workspace'; j.version = WS_VERSION;
+  j.host = j.host || { v: {} }; j.host.v = j.host.v || {};
+  j.vpn = j.vpn || { v: {}, outbounds: [] }; j.vpn.v = j.vpn.v || {}; j.vpn.outbounds = j.vpn.outbounds || [];
+  j.tpl = j.tpl || { v: {} }; j.tpl.v = j.tpl.v || {};
+  j.profiles = j.profiles || [];
+  for (const o of j.vpn.outbounds) { o.id = o.id || R.uuid(); o.v = o.v || {}; }
+  for (const p of j.profiles) { p.id = p.id || R.uuid(); p.v = p.v || {}; if (!p.seed) p.seed = makeSeed(p.v.preset || 'dell-optiplex-7090'); }
+  return j;
+}
+
+function exportProfiles(list) { return { kind: 'vmforge-profiles', version: WS_VERSION, exported: new Date().toISOString(), profiles: clone(list) }; }
+
+// Добавляет профили в проект; при совпадении VMID/IP выдаёт свободные. Возвращает число добавленных.
+function importProfilesInto(ws, list) {
+  const tags = ws.vpn.outbounds.map(o => obTag(ws, o));
+  let n = 0;
+  for (const src of list) {
+    const p = migrateWs({ profiles: [clone(src)] }).profiles[0];
+    p.id = R.uuid();
+    const vmid = +getP(ws, p, 'vmid'), ip = getP(ws, p, 'ip');
+    if (ws.profiles.some(q => +getP(ws, q, 'vmid') === vmid)) { delete p.v.vmid; p.seed.vmid = nextFree(ws, 'vmid', 201, 899); }
+    if (ws.profiles.some(q => getP(ws, q, 'ip') === ip)) { delete p.v.ip; p.seed.ipHost = nextFree(ws, 'ip', 10, +getH(ws, 'dhcpFrom') - 1); }
+    if (p.v.outbound && !tags.includes(p.v.outbound)) delete p.v.outbound;
+    ws.profiles.push(p); n++;
+  }
+  return n;
 }
 
 function newProfile(ws, presetKey = 'dell-optiplex-7090') {

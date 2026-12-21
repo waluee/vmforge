@@ -7,3 +7,10 @@ vmforge-*.zip
 vmforge-profile*.json
 Thumbs.db
 .DS_Store
+
+# Сборка VMForge Desktop
+desktop/bin/
+desktop/obj/
+desktop/publish/
+*.user
+.vs/

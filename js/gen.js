@@ -247,7 +247,7 @@ function genTplPrep(ws) {
   return fill(TEMPLATE('t-template-prep'), {
     DATE: new Date().toISOString().slice(0, 16).replace('T', ' '),
     DRV_NET: psBool(T('drvNet')), DRV_SCSI: psBool(T('drvScsi')), DRV_GPU: psBool(T('drvGpu')),
-    VIRTIOFS: psBool(T('virtiofs')), QGA: psBool(T('qga')), NOUPDATES: psBool(T('noUpdates')),
+    VIRTIOFS: psBool(T('virtiofs')), QGA: psBool(T('qga')), SPICE: psBool(T('spiceAgent')), NOUPDATES: psBool(T('noUpdates')),
     NOTELEMETRY: psBool(T('noTelemetry')), HIGHPERF: psBool(T('highPerf')),
   }).split('@@EXTRAPS@@').join(T('extraPs') || '# (нет)');
 }
@@ -377,7 +377,7 @@ function profileBash(ws, p) {
   if (any) s1.push('base64=1');
   A('smbios1', s1.join(','));
   A('net0', `${g('nicModel')}=${String(g('mac')).toUpperCase()},bridge=${getH(ws, 'bridge')},firewall=0`);
-  A('vga', g('vga') === 'none' ? 'none' : `${g('vga')},memory=${+g('vram') || 32}`);
+  A('vga', g('vga') === 'none' ? 'none' : `${g('vga')},memory=${+g('vram') || 32}${bool(g('vncClip')) ? ',clipboard=vnc' : ''}`);
   const args = qemuArgs(c);
   if (args) A('args', args); else del.push('args');
   if (g('pciAddr')) {

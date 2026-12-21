@@ -27,16 +27,8 @@ let items = [];          // поля, отрисованные на текуще
 let refreshers = [];     // доп. обновления страницы (сводка, схема)
 let issues = [];
 
-function migrate(j) {
-  j.kind = 'vmforge-workspace'; j.version = WS_VERSION;
-  j.host = j.host || { v: {} }; j.host.v = j.host.v || {};
-  j.vpn = j.vpn || { v: {}, outbounds: [] }; j.vpn.v = j.vpn.v || {}; j.vpn.outbounds = j.vpn.outbounds || [];
-  j.tpl = j.tpl || { v: {} }; j.tpl.v = j.tpl.v || {};
-  j.profiles = j.profiles || [];
-  for (const o of j.vpn.outbounds) { o.id = o.id || R.uuid(); o.v = o.v || {}; }
-  for (const p of j.profiles) { p.id = p.id || R.uuid(); p.v = p.v || {}; if (!p.seed) p.seed = makeSeed(p.v.preset || 'dell-optiplex-7090'); }
-  return j;
-}
+function migrate(j) { return migrateWs(j); }
+const IN_APP = !!(window.chrome && window.chrome.webview);   // открыт внутри VMForge Desktop
 function loadWs() {
   try { const j = JSON.parse(localStorage.getItem(LS_KEY)); if (j && j.kind === 'vmforge-workspace') return migrate(j); } catch (e) { /* пусто */ }
   const w = newWorkspace();
@@ -49,7 +41,7 @@ function save() {
   if (!storageOk) return;
   saveTimer = setTimeout(() => {
     const s = $('#saved');
-    try { localStorage.setItem(LS_KEY, JSON.stringify(ws)); s.textContent = 'Сохранено в браузере'; s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 600); }
+    try { localStorage.setItem(LS_KEY, JSON.stringify(ws)); s.textContent = IN_APP ? 'Сохранено в программе' : 'Сохранено в браузере'; s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 600); }
     catch (e) {
       storageOk = false;
       s.textContent = '⚠ Автосохранение недоступно — используйте «Экспорт проекта»';
@@ -503,8 +495,6 @@ function newProfileDialog() {
 }
 
 /* ============================================================ импорт / экспорт */
-function exportProfiles(list) { return { kind: 'vmforge-profiles', version: WS_VERSION, exported: new Date().toISOString(), profiles: clone(list) }; }
-
 function exportDialog() {
   const sec = h('input', { type: 'checkbox', checked: true });
   const pw = h('input', { type: 'checkbox', checked: true });
@@ -524,20 +514,7 @@ function exportDialog() {
   ]);
 }
 
-function importProfiles(list) {
-  const tags = ws.vpn.outbounds.map(o => obTag(ws, o));
-  let n = 0;
-  for (const src of list) {
-    const p = migrate({ profiles: [clone(src)] }).profiles[0];
-    p.id = R.uuid();
-    const vmid = +getP(ws, p, 'vmid'), ip = getP(ws, p, 'ip');
-    if (ws.profiles.some(q => +getP(ws, q, 'vmid') === vmid)) { delete p.v.vmid; p.seed.vmid = nextFree(ws, 'vmid', 201, 899); }
-    if (ws.profiles.some(q => getP(ws, q, 'ip') === ip)) { delete p.v.ip; p.seed.ipHost = nextFree(ws, 'ip', 10, +getH(ws, 'dhcpFrom') - 1); }
-    if (p.v.outbound && !tags.includes(p.v.outbound)) delete p.v.outbound;
-    ws.profiles.push(p); n++;
-  }
-  return n;
-}
+function importProfiles(list) { return importProfilesInto(ws, list); }
 
 function handleImport(files) {
   for (const file of files) {
@@ -577,5 +554,29 @@ document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) handleImport([...e.dataTransfer.files]); });
 window.addEventListener('beforeunload', () => { clearTimeout(saveTimer); try { localStorage.setItem(LS_KEY, JSON.stringify(ws)); } catch (e) { /* пусто */ } });
 
+// Проект изменили в другом окне (главное окно VMForge Desktop или другая вкладка) — подхватываем.
+window.addEventListener('storage', e => {
+  if (e.key !== LS_KEY || !e.newValue) return;
+  try {
+    const j = JSON.parse(e.newValue);
+    if (!j || j.kind !== 'vmforge-workspace') return;
+    ws = migrate(j);
+    if (view.page === 'profile' && !profById(view.pid)) view.page = 'host';
+    renderNav(); renderPage();
+  } catch (err) { /* пусто */ }
+});
+
+// Команды из адреса: #new — диалог нового профиля, #profile=<id> — открыть профиль, #import — выбрать файл.
+function hashCommand() {
+  const m = location.hash.match(/^#(new|import|profile=(.+))$/);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname);
+  if (m[1] === 'new') newProfileDialog();
+  else if (m[1] === 'import') $('#file-input').click();
+  else if (profById(decodeURIComponent(m[2]))) go('profile', { pid: decodeURIComponent(m[2]), tab: 'main' });
+}
+window.addEventListener('hashchange', hashCommand);
+
 renderNav();
 renderPage();
+hashCommand();

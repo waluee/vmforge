@@ -11,6 +11,7 @@ $Opt = @{
   Gpu         = @@DRV_GPU@@
   VirtioFs    = @@VIRTIOFS@@
   Qga         = @@QGA@@
+  Spice       = @@SPICE@@
   NoUpdates   = @@NOUPDATES@@
   NoTelemetry = @@NOTELEMETRY@@
   HighPerf    = @@HIGHPERF@@
@@ -108,6 +109,25 @@ if ($Opt.Qga) {
     $qga = Join-Path $virtio 'guest-agent\qemu-ga-x86_64.msi'
     if (Test-Path $qga) { Start-Process msiexec.exe -ArgumentList "/i `"$qga`" /qn /norestart" -Wait }
   }
+}
+
+if ($Opt.Spice) {
+  # Общий буфер обмена с окном VMForge Desktop / консолью Proxmox (vga ...,clipboard=vnc)
+  Step 'Агент буфера обмена (spice-vdagent)'
+  Add-Driver 'vioserial'
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $base = 'https://www.spice-space.org/download/windows/vdagent/'
+    $ver = (Invoke-WebRequest $base -UseBasicParsing -TimeoutSec 60).Links.href |
+      Where-Object { $_ -match '^vdagent-win-([\d.]+)/$' } |
+      Sort-Object { [version]($_ -replace '^vdagent-win-|/$', '') } -Descending | Select-Object -First 1
+    if (-not $ver) { $ver = 'vdagent-win-0.10.0/' }
+    $v = $ver -replace '^vdagent-win-|/$', ''
+    $msi = Join-Path $env:TEMP 'spice-vdagent.msi'
+    Invoke-WebRequest "$base${ver}spice-vdagent-x64-$v.msi" -OutFile $msi -UseBasicParsing -TimeoutSec 600
+    Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait
+    Write-Host "spice-vdagent $v установлен"
+  } catch { Write-Warning "spice-vdagent не установлен (нет интернета через шлюз?): $_" }
 }
 
 # --- свои команды
