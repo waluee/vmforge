@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -5,40 +6,32 @@ using Microsoft.Web.WebView2.WinForms;
 namespace VMForge.Desktop;
 
 /// <summary>
-/// Главное окно. Показывает либо список ВМ (https://app.vmforge/home.html), либо экран ВМ —
-/// страницу консоли, открытую на адресе самого Proxmox (https://сервер:8006/vmforge-desktop/console.html),
-/// чтобы WebSocket консоли шёл с той же «origin», что и у веб-интерфейса Proxmox.
+/// Главное окно: список машин (https://app.vmforge/home.html) или экран машины (console.html —
+/// noVNC подключается к встроенному VNC QEMU через WebSocket на 127.0.0.1).
 /// </summary>
 public sealed class MainForm : Form
 {
     readonly Settings S = Settings.Load();
-    readonly Pve pve;
+    readonly Engine engine;
     readonly Uploader uploader;
     readonly WebView2 web;
     CoreWebView2Environment env;
     EditorForm editor;
 
-    sealed class ConsoleSession
-    {
-        public string Node, Name, WsUrl, Password;
-        public int VmId;
-        public bool VncClipboard, Agent;
-    }
-    ConsoleSession session;
-    readonly HashSet<string> consoleFilters = new();
-    bool certWarmedUp;
+    string consoleVm;
     bool fullscreen;
     Rectangle normalBounds;
     FormWindowState normalState;
     string lastToVm, lastFromVm;
-    bool uploading;
+    bool uploading, closingConfirmed;
+    readonly HashSet<string> jobs = new();
 
     static readonly JsonSerializerOptions JsonOpt = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public MainForm()
     {
-        pve = new Pve(S);
-        uploader = new Uploader(pve, S);
+        engine = new Engine(S, (n, d) => { try { BeginInvoke(() => Event(n, d)); } catch { /* окно закрыто */ } });
+        uploader = new Uploader(S, engine);
         Text = "VMForge";
         BackColor = Color.FromArgb(14, 18, 23);
         MinimumSize = new Size(760, 520);
@@ -58,7 +51,7 @@ public sealed class MainForm : Form
 
         Load += async (_, _) => await InitAsync();
         Activated += (_, _) => OnActivated();
-        FormClosing += (_, _) => SaveBounds();
+        FormClosing += OnClosing;
     }
 
     async Task InitAsync()
@@ -79,34 +72,18 @@ public sealed class MainForm : Form
 
         var core = web.CoreWebView2;
         WebHost.Setup(core, env, this);
-        core.WebResourceRequested += ServeConsole;
         core.WebMessageReceived += OnMessage;
-        core.ServerCertificateErrorDetected += OnCertError;
         core.DocumentTitleChanged += (_, _) => UpdateTitle();
+        try { await engine.Reattach(); } catch { /* нет QEMU или библиотеки */ }
         core.Navigate(WebHost.AppOrigin + "/home.html");
     }
 
-    void UpdateTitle() => Text = session != null && IsConsole ? $"{session.Name} ({session.VmId}) — VMForge" : "VMForge";
+    bool IsConsole => web.CoreWebView2 != null && web.Source != null && web.Source.AbsolutePath.StartsWith("/console.html");
 
-    bool IsConsole => web.CoreWebView2 != null && web.Source != null && web.Source.AbsolutePath.StartsWith("/vmforge-desktop/");
-
-    bool IsPveOrigin(Uri u) => S.Host.Length > 0 && u.Scheme == "https" && string.Equals(u.Host, S.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase) && u.Port == S.Port;
-
-    /// <summary>Страница консоли и noVNC отдаются из exe, но «живут» на адресе Proxmox.</summary>
-    void ServeConsole(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+    void UpdateTitle()
     {
-        var u = new Uri(e.Request.Uri);
-        if (!IsPveOrigin(u) || !u.AbsolutePath.StartsWith("/vmforge-desktop/")) return;
-        var rest = Uri.UnescapeDataString(u.AbsolutePath["/vmforge-desktop/".Length..]);
-        if (rest.Contains("..")) return;
-        WebHost.Serve(env, e, "web/" + rest);
-    }
-
-    void OnCertError(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs e)
-    {
-        var fp = Pve.Fingerprint(e.ServerCertificate.ToX509Certificate2());
-        var ok = S.CertFingerprint.Length > 0 && IsPveOrigin(new Uri(e.RequestUri)) && string.Equals(fp, S.CertFingerprint, StringComparison.OrdinalIgnoreCase);
-        e.Action = ok ? CoreWebView2ServerCertificateErrorAction.AlwaysAllow : CoreWebView2ServerCertificateErrorAction.Cancel;
+        var r = consoleVm != null && IsConsole ? engine.Run(consoleVm)?.Rec : null;
+        Text = r != null ? $"{r.Name} — VMForge" : "VMForge";
     }
 
     /* ======================================================== мост страница ⇄ программа */
@@ -119,6 +96,19 @@ public sealed class MainForm : Form
 
     void Event(string name, object data = null)
     {
+        if (name == "autoRestart" && data != null)
+        {
+            // после первичной настройки и снимка — снова включить машину
+            var id = JsonSerializer.SerializeToElement(data).GetProperty("id").GetString();
+            _ = Task.Run(async () => { try { await engine.Start(id, default); } catch (Exception e) { BeginInvoke(() => Event("toast", new { text = e.Message, error = true })); } });
+            return;
+        }
+        if (name == "job" && data != null)
+        {
+            var j = JsonSerializer.SerializeToElement(data);
+            var id = j.GetProperty("id").GetString();
+            if (j.TryGetProperty("finished", out _)) jobs.Remove(id); else jobs.Add(id);
+        }
         var dict = data == null ? new Dictionary<string, object>() : JsonSerializer.Deserialize<Dictionary<string, object>>(JsonSerializer.Serialize(data, JsonOpt));
         dict["event"] = name;
         Post(dict);
@@ -128,9 +118,8 @@ public sealed class MainForm : Form
     {
         Uri src;
         try { src = new Uri(e.Source); } catch { return; }
-        bool fromApp = src.Host == WebHost.AppHost;
-        bool fromConsole = IsPveOrigin(src) && src.AbsolutePath.StartsWith("/vmforge-desktop/");
-        if (!fromApp && !fromConsole) return;
+        if (src.Host != WebHost.AppHost) return;
+        bool fromConsole = src.AbsolutePath.StartsWith("/console.html");
 
         int id = 0;
         try
@@ -148,8 +137,7 @@ public sealed class MainForm : Form
             var result = await HandleCommand(cmd, args, files, fromConsole);
             Reply(id, true, result, null);
         }
-        catch (CertUntrustedException ex) { Reply(id, false, new { needTrust = true, fingerprint = ex.Fingerprint }, ex.Message); }
-        catch (PveException ex) { Reply(id, false, new { status = ex.Status, needLogin = ex.Status == -1 }, ex.Message); }
+        catch (VmfException ex) { Reply(id, false, null, ex.Message); }
         catch (Exception ex) { Reply(id, false, null, ex.Message); }
     }
 
@@ -163,20 +151,29 @@ public sealed class MainForm : Form
             ? (v.ValueKind == JsonValueKind.String ? v.GetString() : v.ToString()) : null;
     static int ArgInt(JsonElement a, string name) => int.TryParse(Arg(a, name), out var n) ? n : 0;
     static bool ArgBool(JsonElement a, string name) => Arg(a, name) is "true" or "True" or "1";
+    static JsonElement ArgObj(JsonElement a, string name) => a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) ? v : default;
 
-    object StateView() => new
+    object StateView()
     {
-        settings = new
+        var qdir = Qemu.Dir(S);
+        return new
         {
-            S.Host, S.Port, S.User, S.RememberPassword, S.CertFingerprint, S.WindowMode, S.ClipboardMode, S.Scale,
-            S.UploadMethod, S.GuestFolder, S.SmbPath, S.SshUser, S.SshPort, S.OnlyVmforge,
-        },
-        hasSavedPassword = S.PasswordDpapi.Length > 0,
-        loggedIn = pve.LoggedIn,
-        user = pve.UserName,
-        last = S.Last,
-        fullscreen,
-        version = Application.ProductVersion.Split('+')[0],
+            settings = new { S.QemuDir, S.LibraryDir, S.Accel, S.CpuModel, S.HubPort, S.DavPort, S.WindowMode, S.ClipboardMode, S.Scale, S.UploadMethod, S.GuestFolder, S.OnClose },
+            qemu = qdir, library = engine.Root, hostCpus = Environment.ProcessorCount,
+            hostRamMb = (long)(new Microsoft.VisualBasic.Devices.ComputerInfo().TotalPhysicalMemory / 1048576),
+            last = S.LastVm, lastWhen = S.LastWhen, fullscreen,
+            virtioIso = File.Exists(VirtioIso) ? VirtioIso : null,
+            version = Application.ProductVersion.Split('+')[0],
+        };
+    }
+
+    string VirtioIso => Path.Combine(engine.ImagesDir, "virtio-win.iso");
+
+    object LibraryView() => new
+    {
+        items = engine.All().Select(engine.View).ToList(),
+        gateway = engine.Gw.View(),
+        jobs = jobs.ToList(),
     };
 
     async Task<object> HandleCommand(string cmd, JsonElement a, List<string> files, bool fromConsole)
@@ -188,27 +185,21 @@ public sealed class MainForm : Form
 
             case "saveSettings":
             {
-                string oldHost = S.Host; int oldPort = S.Port; string oldUser = S.User;
-                S.Host = (Arg(a, "host") ?? S.Host).Trim();
-                S.Port = ArgInt(a, "port") is > 0 and < 65536 and var p ? p : 8006;
-                S.User = (Arg(a, "user") ?? S.User).Trim();
-                if (S.User.Length > 0 && !S.User.Contains('@')) S.User += "@pam";
-                S.RememberPassword = ArgBool(a, "rememberPassword");
+                S.QemuDir = (Arg(a, "qemuDir") ?? "").Trim();
+                var lib = (Arg(a, "libraryDir") ?? "").Trim();
+                if (lib != S.LibraryDir && engine.RunningCount > 0) throw new VmfException("Папку библиотеки можно менять, когда все машины выключены");
+                S.LibraryDir = lib;
+                S.Accel = Settings.In(Arg(a, "accel"), "auto", "whpx", "tcg") ? Arg(a, "accel") : "auto";
+                S.CpuModel = string.IsNullOrWhiteSpace(Arg(a, "cpuModel")) ? "max" : Arg(a, "cpuModel").Trim();
                 S.WindowMode = Settings.In(Arg(a, "windowMode"), "window", "fullscreen") ? Arg(a, "windowMode") : "window";
                 S.ClipboardMode = Settings.In(Arg(a, "clipboardMode"), "off", "toVm", "fromVm", "both") ? Arg(a, "clipboardMode") : "both";
                 S.Scale = Settings.In(Arg(a, "scale"), "fit", "real", "remote") ? Arg(a, "scale") : "fit";
-                S.UploadMethod = Settings.In(Arg(a, "uploadMethod"), "auto", "agent", "smb") ? Arg(a, "uploadMethod") : "auto";
+                S.UploadMethod = Settings.In(Arg(a, "uploadMethod"), "auto", "share", "agent") ? Arg(a, "uploadMethod") : "auto";
                 S.GuestFolder = string.IsNullOrWhiteSpace(Arg(a, "guestFolder")) ? @"C:\Users\Public\Desktop" : Arg(a, "guestFolder").Trim();
-                S.SmbPath = (Arg(a, "smbPath") ?? "").Trim();
-                S.SshUser = string.IsNullOrWhiteSpace(Arg(a, "sshUser")) ? "root" : Arg(a, "sshUser").Trim();
-                S.SshPort = ArgInt(a, "sshPort") is > 0 and < 65536 and var sp ? sp : 22;
-                if (S.Host != oldHost || S.Port != oldPort) S.CertFingerprint = "";
-                if (S.Host != oldHost || S.Port != oldPort || S.User != oldUser) { pve.Logout(); S.PasswordDpapi = ""; }
-                var pw = Arg(a, "password");
-                if (!string.IsNullOrEmpty(pw)) S.Password = S.RememberPassword ? pw : "";
-                if (!S.RememberPassword) S.PasswordDpapi = "";
+                S.OnClose = Settings.In(Arg(a, "onClose"), "ask", "shutdown", "keep") ? Arg(a, "onClose") : "ask";
+                if (ArgInt(a, "hubPort") is > 1024 and < 65536 and var hp) S.HubPort = hp;
+                if (ArgInt(a, "davPort") is > 1024 and < 65536 and var dp) S.DavPort = dp;
                 S.Save();
-                if (!string.IsNullOrEmpty(pw)) await pve.Login(pw);
                 return StateView();
             }
 
@@ -218,104 +209,133 @@ public sealed class MainForm : Form
                 if (key == "clipboardMode" && Settings.In(val, "off", "toVm", "fromVm", "both")) S.ClipboardMode = val;
                 else if (key == "scale" && Settings.In(val, "fit", "real", "remote")) S.Scale = val;
                 else if (key == "windowMode" && Settings.In(val, "window", "fullscreen")) S.WindowMode = val;
-                else if (key == "onlyVmforge") S.OnlyVmforge = val == "true";
                 else throw new ArgumentException("Неизвестная настройка");
                 S.Save();
                 return null;
             }
 
-            case "login":
-            {
-                var pw = Arg(a, "password");
-                if (string.IsNullOrEmpty(pw)) pw = S.Password;
-                await pve.Login(pw);
-                if (S.RememberPassword && !string.IsNullOrEmpty(Arg(a, "password"))) { S.Password = pw; S.Save(); }
-                return StateView();
-            }
-
-            case "logout":
-                pve.Logout();
-                S.PasswordDpapi = ""; S.Save();
-                return StateView();
-
-            case "trustCert":
-                S.CertFingerprint = Arg(a, "fingerprint") ?? "";
-                S.Save();
-                certWarmedUp = false;
-                return null;
-
             case "openExternal": WebHost.OpenExternal(Arg(a, "url")); return null;
-
             case "openEditor": OpenEditor(Arg(a, "hash")); return null;
 
-            case "deploy":
+            case "pickFile":
             {
-                var ids = a.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array ? arr.EnumerateArray().Select(x => x.GetInt32()).ToList() : new List<int>();
-                Deploy.Run(S, Arg(a, "script"), Arg(a, "mode"), ids);
+                using var dlg = new OpenFileDialog { Title = Arg(a, "title") ?? "Выберите файл", Filter = Arg(a, "filter") ?? "Все файлы|*.*" };
+                return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileName : null;
+            }
+
+            case "pickFolder":
+            {
+                using var dlg = new FolderBrowserDialog { Description = Arg(a, "title") ?? "Выберите папку", UseDescriptionForTitle = true };
+                return dlg.ShowDialog(this) == DialogResult.OK ? dlg.SelectedPath : null;
+            }
+
+            case "openFolder":
+            {
+                var what = Arg(a, "what");
+                string path = what switch
+                {
+                    "library" => engine.Root,
+                    "share" => engine.ShareRoot ?? engine.DefaultShare,
+                    "vm" => engine.Get(Arg(a, "id")).DirPath,
+                    "gateway" => Path.Combine(engine.Root, "gateway"),
+                    _ => throw new ArgumentException("Неизвестная папка"),
+                };
+                Directory.CreateDirectory(path);
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = true });
                 return null;
             }
 
-            /* ---------- Proxmox ---------- */
-            case "listVms":
-                await EnsureLogin();
-                return await pve.Get("/cluster/resources?type=vm");
+            case "enableWhpx":
+                // Компонент Windows «Платформа низкоуровневой оболочки Windows» (нужны права администратора и перезагрузка)
+                try
+                {
+                    Process.Start(new ProcessStartInfo("dism.exe", "/online /enable-feature /featurename:HypervisorPlatform /all /norestart") { UseShellExecute = true, Verb = "runas" });
+                }
+                catch (System.ComponentModel.Win32Exception) { throw new VmfException("Отменено"); }
+                return null;
 
-            case "vmAction":
+            /* ---------- библиотека ---------- */
+            case "library": return LibraryView();
+
+            case "createTemplate":
             {
-                await EnsureLogin();
-                var action = Arg(a, "action");
-                if (!Settings.In(action, "start", "shutdown", "stop", "reboot", "reset", "suspend", "resume")) throw new ArgumentException("Недопустимое действие");
-                var node = Arg(a, "node"); var vmid = ArgInt(a, "vmid");
-                var upid = (await pve.Post($"{Pve.Vm(node, vmid)}/status/{action}")).GetString();
-                if (action is "start" or "stop" or "reset" or "resume") await pve.WaitTask(node, upid, 120);
-                return upid;
+                var r = await engine.CreateTemplate(ArgObj(a, "spec"));
+                return engine.View(r);
             }
 
-            case "snapshots":
-                await EnsureLogin();
-                return await pve.Get(Pve.Vm(Arg(a, "node"), ArgInt(a, "vmid")) + "/snapshot");
-
-            case "snapshot":
+            case "createVm":
             {
-                await EnsureLogin();
-                var node = Arg(a, "node");
-                var upid = (await pve.Post(Pve.Vm(node, ArgInt(a, "vmid")) + "/snapshot", new { snapname = Arg(a, "name"), description = "VMForge Desktop" })).GetString();
-                await pve.WaitTask(node, upid, 600);
+                var r = await engine.CreateVm(ArgObj(a, "spec"), Arg(a, "template"));
+                return engine.View(r);
+            }
+
+            case "rename": engine.Rename(Arg(a, "id"), Arg(a, "name")); return null;
+            case "delete": engine.Delete(Arg(a, "id")); return null;
+            case "log": { var r = engine.Get(Arg(a, "id")); return File.Exists(r.LogFile) ? File.ReadAllText(r.LogFile) : ""; }
+
+            case "start":
+            {
+                var run = await engine.Start(Arg(a, "id"), ArgObj(a, "gateway"));
+                return new { accel = run.Accel };
+            }
+
+            case "action":
+            {
+                var act = Arg(a, "action");
+                if (!Settings.In(act, "shutdown", "poweroff", "reset", "pause", "resume")) throw new ArgumentException("Недопустимое действие");
+                await engine.Action(Arg(a, "id") ?? consoleVm, act);
                 return null;
             }
 
-            case "rollback":
-            {
-                await EnsureLogin();
-                var node = Arg(a, "node");
-                var upid = (await pve.Post($"{Pve.Vm(node, ArgInt(a, "vmid"))}/snapshot/{Pve.Esc(Arg(a, "name"))}/rollback")).GetString();
-                await pve.WaitTask(node, upid, 600);
-                return null;
-            }
+            case "snapshots": return await engine.Snapshots(Arg(a, "id"));
+            case "snapshot": await engine.Snapshot(Arg(a, "id"), Arg(a, "op"), Arg(a, "name")); return null;
 
-            /* ---------- консоль ---------- */
+            case "downloadVirtio":
+                _ = DownloadVirtio();
+                return null;
+
+            /* ---------- шлюз ---------- */
+            case "gwConfigure": return new { changed = await engine.Gw.Configure(ArgObj(a, "spec")) };
+            case "gwStart": await engine.Gw.Configure(ArgObj(a, "spec")); await engine.Gw.EnsureRunning(); return engine.Gw.View();
+            case "gwStop": await engine.Gw.Stop(); return engine.Gw.View();
+            case "gwReset":
+                if (engine.RunningCount > 0) throw new VmfException("Сначала выключите все машины");
+                await engine.Gw.Reset(); return engine.Gw.View();
+            case "gwLog": return engine.Gw.Log();
+
+            /* ---------- экран машины ---------- */
             case "connect":
-                await Connect(Arg(a, "node"), ArgInt(a, "vmid"), Arg(a, "name"), ArgBool(a, "start"));
+            {
+                var id = Arg(a, "id");
+                var run = engine.Run(id);
+                if (run == null)
+                {
+                    if (!ArgBool(a, "start")) throw new VmfException("Машина выключена");
+                    run = await engine.Start(id, ArgObj(a, "gateway"));
+                }
+                consoleVm = id;
+                S.LastVm = id; S.LastWhen = DateTime.Now; S.Save();
+                if (S.WindowMode == "fullscreen") SetFullscreen(true);
+                lastToVm = null;
+                web.CoreWebView2.Navigate(WebHost.AppOrigin + "/console.html?vm=" + Uri.EscapeDataString(id));
                 return null;
+            }
 
             case "consoleInfo":
-                if (!fromConsole || session == null) throw new InvalidOperationException("Нет активного подключения");
+            {
+                if (!fromConsole || consoleVm == null) throw new VmfException("Нет активного подключения");
+                var run = engine.Run(consoleVm) ?? throw new VmfException("Машина выключена");
+                var r = run.Rec;
                 return new
                 {
-                    session.Node, session.VmId, session.Name, session.WsUrl, session.Password, session.VncClipboard, session.Agent,
-                    S.ClipboardMode, S.Scale, fullscreen, S.GuestFolder, S.UploadMethod, smb = S.SmbPath.Length > 0,
+                    id = r.Id, name = r.Name, kind = r.Kind, wsUrl = $"ws://127.0.0.1:{run.Info.WsPort}", password = run.Info.VncPassword,
+                    vncClipboard = r.Clipboard || r.Kind == "template", agent = true, accel = run.Accel, status = run.Status,
+                    S.ClipboardMode, S.Scale, fullscreen, S.GuestFolder, S.UploadMethod, share = r.Share, shareLetter = r.ShareLetter,
                 };
-
-            case "vncTicket":
-            {
-                // Переподключение: новый одноразовый билет VNC.
-                if (!fromConsole || session == null) throw new InvalidOperationException("Нет активного подключения");
-                await OpenVnc();
-                return new { session.WsUrl, session.Password };
             }
 
             case "disconnect":
-                session = null;
+                consoleVm = null;
                 if (fullscreen) SetFullscreen(false);
                 web.CoreWebView2.Navigate(WebHost.AppOrigin + "/home.html");
                 UpdateTitle();
@@ -324,6 +344,13 @@ public sealed class MainForm : Form
             case "fullscreen":
                 SetFullscreen(a.ValueKind == JsonValueKind.Object && a.TryGetProperty("on", out _) ? ArgBool(a, "on") : !fullscreen);
                 return fullscreen;
+
+            case "sendKeys":
+            {
+                var keys = a.TryGetProperty("keys", out var k) ? k.EnumerateArray().Select(x => x.GetString()).ToArray() : Array.Empty<string>();
+                await engine.SendKeys(consoleVm ?? throw new VmfException("Нет подключения"), keys);
+                return null;
+            }
 
             case "setClipboard":
             {
@@ -339,13 +366,13 @@ public sealed class MainForm : Form
                 try { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { return ""; }
 
             case "upload":
-                if (!fromConsole || session == null) throw new InvalidOperationException("Нет активного подключения");
+                if (!fromConsole || consoleVm == null) throw new VmfException("Нет активного подключения");
                 return await UploadFiles(files);
 
             case "pickFiles":
             {
-                if (!fromConsole || session == null) throw new InvalidOperationException("Нет активного подключения");
-                using var dlg = new OpenFileDialog { Multiselect = true, Title = "Файлы для передачи в " + session.Name };
+                if (!fromConsole || consoleVm == null) throw new VmfException("Нет активного подключения");
+                using var dlg = new OpenFileDialog { Multiselect = true, Title = "Файлы для передачи в машину" };
                 if (dlg.ShowDialog(this) != DialogResult.OK) return null;
                 return await UploadFiles(dlg.FileNames.ToList());
             }
@@ -353,82 +380,24 @@ public sealed class MainForm : Form
         throw new ArgumentException("Неизвестная команда: " + cmd);
     }
 
-    async Task EnsureLogin()
+    async Task DownloadVirtio()
     {
-        if (pve.LoggedIn) { await pve.EnsureTicket(); return; }
-        var pw = S.Password;
-        if (string.IsNullOrEmpty(pw)) throw new PveException("Нужно войти на сервер", -1);
-        await pve.Login(pw);
-    }
-
-    /* ======================================================== подключение к экрану ВМ */
-
-    async Task Connect(string node, int vmid, string name, bool start)
-    {
-        await EnsureLogin();
-        var vm = Pve.Vm(node, vmid);
-        var st = await pve.Get(vm + "/status/current");
-        if (Pve.Str(st, "status") != "running")
+        const string url = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso";
+        if (jobs.Contains("virtio")) return;
+        try
         {
-            if (!start) throw new PveException("Виртуальная машина выключена");
-            var upid = (await pve.Post(vm + "/status/start")).GetString();
-            await pve.WaitTask(node, upid, 180);
+            Directory.CreateDirectory(engine.ImagesDir);
+            using var http = new HttpClient { Timeout = TimeSpan.FromHours(3) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("VMForge-Desktop");
+            var part = VirtioIso + ".part";
+            await Downloader.Get(http, url, part, (d, t) => BeginInvoke(() => Event("job", new { id = "virtio", title = "virtio-win.iso", done = d, total = t })));
+            File.Move(part, VirtioIso, true);
+            BeginInvoke(() => { Event("job", new { id = "virtio", title = "virtio-win.iso", finished = true }); Event("library"); });
         }
-        var cfg = await pve.Get(vm + "/config");
-        var vga = Pve.Str(cfg, "vga") ?? "";
-        var agent = Pve.Str(cfg, "agent") ?? "";
-
-        session = new ConsoleSession
+        catch (Exception e)
         {
-            Node = node, VmId = vmid, Name = string.IsNullOrEmpty(name) ? Pve.Str(cfg, "name") ?? $"VM {vmid}" : name,
-            VncClipboard = vga.Contains("clipboard=vnc"),
-            Agent = agent.StartsWith("1") || agent.Contains("enabled=1"),
-        };
-        await OpenVnc();
-
-        S.Last = new LastVm { Node = node, VmId = vmid, Name = session.Name, When = DateTime.Now };
-        S.Save();
-
-        var filter = pve.Origin + "/vmforge-desktop/*";
-        if (consoleFilters.Add(filter)) web.CoreWebView2.AddWebResourceRequestedFilter(filter, CoreWebView2WebResourceContext.All);
-
-        // Самоподписанный сертификат: одна настоящая навигация на сервер, чтобы WebView2 запомнил
-        // разрешение (по подтверждённому отпечатку) и пустил WebSocket консоли.
-        if (pve.SelfSigned && !certWarmedUp)
-        {
-            await NavigateAndWait(pve.Origin + "/api2/json/version");
-            certWarmedUp = true;
+            BeginInvoke(() => { Event("job", new { id = "virtio", title = "virtio-win.iso", finished = true, error = e.Message }); Event("toast", new { text = "virtio-win не скачан: " + e.Message, error = true }); });
         }
-        if (S.WindowMode == "fullscreen") SetFullscreen(true);
-        lastToVm = null;
-        web.CoreWebView2.Navigate(pve.Origin + "/vmforge-desktop/console.html");
-        UpdateTitle();
-    }
-
-    async Task OpenVnc()
-    {
-        await EnsureLogin();
-        var vp = await pve.Post(Pve.Vm(session.Node, session.VmId) + "/vncproxy", new { websocket = 1 });
-        var port = Pve.Str(vp, "port");
-        var ticket = Pve.Str(vp, "ticket");
-        session.Password = ticket;
-        session.WsUrl = pve.Origin.Replace("https://", "wss://") +
-            $"/api2/json/nodes/{Pve.Esc(session.Node)}/qemu/{session.VmId}/vncwebsocket?port={port}&vncticket={Uri.EscapeDataString(ticket)}";
-
-        var cm = web.CoreWebView2.CookieManager;
-        var cookie = cm.CreateCookie("PVEAuthCookie", pve.Ticket, S.Host.Trim('[', ']'), "/");
-        cookie.IsSecure = true;
-        cookie.SameSite = CoreWebView2CookieSameSiteKind.Lax;
-        cm.AddOrUpdateCookie(cookie);
-    }
-
-    Task NavigateAndWait(string url)
-    {
-        var tcs = new TaskCompletionSource();
-        void Done(object s, CoreWebView2NavigationCompletedEventArgs e) { web.CoreWebView2.NavigationCompleted -= Done; tcs.TrySetResult(); }
-        web.CoreWebView2.NavigationCompleted += Done;
-        web.CoreWebView2.Navigate(url);
-        return Task.WhenAny(tcs.Task, Task.Delay(10000));
     }
 
     /* ======================================================== окно / полный экран */
@@ -463,6 +432,29 @@ public sealed class MainForm : Form
         S.Save();
     }
 
+    async void OnClosing(object sender, FormClosingEventArgs e)
+    {
+        if (closingConfirmed) { SaveBounds(); engine.Dispose(); return; }
+        int n = engine.RunningCount;
+        if (n == 0 && !engine.Gw.Running) { SaveBounds(); engine.Dispose(); return; }
+        var mode = S.OnClose;
+        if (mode == "ask" && n > 0)
+        {
+            var res = MessageBox.Show(this,
+                $"Работает машин: {n}.\n\nДа — выключить их (корректно, через ACPI) и закрыть программу.\nНет — оставить работать: экран откроется при следующем запуске VMForge, но интернет и общая папка у них пропадут, пока программа закрыта.\nОтмена — не закрывать.",
+                "VMForge", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (res == DialogResult.Cancel) { e.Cancel = true; return; }
+            mode = res == DialogResult.Yes ? "shutdown" : "keep";
+        }
+        if (mode == "keep" && n > 0) { SaveBounds(); engine.Dispose(); return; }
+        e.Cancel = true;
+        Enabled = false;
+        Text = "VMForge — выключение машин…";
+        await engine.ShutdownAll(false, 60000);
+        closingConfirmed = true;
+        Close();
+    }
+
     /* ======================================================== буфер обмена и файлы */
 
     void OnActivated()
@@ -483,14 +475,15 @@ public sealed class MainForm : Form
 
     async Task<object> UploadFiles(List<string> files)
     {
-        if (files.Count == 0) throw new PveException("Перетаскивать можно файлы и папки с этого компьютера");
-        if (uploading) throw new PveException("Предыдущая передача ещё не закончилась");
+        if (files.Count == 0) throw new VmfException("Перетаскивать можно файлы и папки с этого компьютера");
+        if (uploading) throw new VmfException("Предыдущая передача ещё не закончилась");
+        var run = engine.Run(consoleVm) ?? throw new VmfException("Машина выключена");
         uploading = true;
-        var s = session;
         try
         {
-            var dest = await uploader.Upload(s.Node, s.VmId, s.Name, files, p => BeginInvoke(() => Event("upload", p)));
-            Event("upload", new Uploader.Progress("done", files.Count == 1 ? Path.GetFileName(files[0]) : $"{files.Count} объектов", 1, 1, dest));
+            var name = files.Count == 1 ? Path.GetFileName(files[0].TrimEnd('\\')) : $"{files.Count} объектов";
+            var dest = await uploader.Upload(run, files, p => BeginInvoke(() => Event("upload", p)));
+            Event("upload", new Uploader.Progress("done", name, 1, 1, dest));
             return dest;
         }
         finally { uploading = false; }

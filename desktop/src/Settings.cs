@@ -1,51 +1,37 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace VMForge.Desktop;
 
-public sealed class LastVm
-{
-    public string Node { get; set; }
-    public int VmId { get; set; }
-    public string Name { get; set; }
-    public DateTime When { get; set; }
-}
-
-/// <summary>Настройки приложения: %APPDATA%\VMForge\settings.json. Пароль хранится зашифрованным DPAPI (только для текущего пользователя Windows).</summary>
+/// <summary>Настройки программы: %APPDATA%\VMForge\settings.json.</summary>
 public sealed class Settings
 {
-    public string Host { get; set; } = "";
-    public int Port { get; set; } = 8006;
-    public string User { get; set; } = "root@pam";
-    public string PasswordDpapi { get; set; } = "";
-    public bool RememberPassword { get; set; } = true;
-    public string CertFingerprint { get; set; } = "";
+    public string QemuDir { get; set; } = "";              // пусто — искать автоматически
+    public string LibraryDir { get; set; } = "";           // пусто — %USERPROFILE%\VMForge
+    public string Accel { get; set; } = "auto";            // auto | whpx | tcg
+    public string CpuModel { get; set; } = "max";          // базовая модель CPU QEMU ({CPU} в аргументах)
+    public int HubPort { get; set; } = 47700;              // UDP-коммутатор изолированной сети
+    public int DavPort { get; set; } = 47731;              // WebDAV общей папки (только 127.0.0.1)
 
     public string WindowMode { get; set; } = "window";      // window | fullscreen
     public string ClipboardMode { get; set; } = "both";     // off | toVm | fromVm | both
     public string Scale { get; set; } = "fit";              // fit | real | remote
-    public string UploadMethod { get; set; } = "auto";      // auto | agent | smb
+    public string UploadMethod { get; set; } = "auto";      // auto | share | agent
     public string GuestFolder { get; set; } = @"C:\Users\Public\Desktop";
-    public string SmbPath { get; set; } = "";
-    public string SshUser { get; set; } = "root";
-    public int SshPort { get; set; } = 22;
-    public bool OnlyVmforge { get; set; } = true;
+    public string OnClose { get; set; } = "ask";            // ask | shutdown | keep
 
-    public LastVm Last { get; set; }
+    public string LastVm { get; set; } = "";
+    public DateTime LastWhen { get; set; }
     public int[] Bounds { get; set; }
     public bool Maximized { get; set; }
     public int[] EditorBounds { get; set; }
 
-    [JsonIgnore]
-    public string Password
-    {
-        get => Dpapi.Unprotect(PasswordDpapi);
-        set => PasswordDpapi = string.IsNullOrEmpty(value) ? "" : Dpapi.Protect(value);
-    }
-
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VMForge");
     static string FilePath => Path.Combine(Dir, "settings.json");
     static readonly JsonSerializerOptions Opt = new() { WriteIndented = true };
+
+    public string Library => string.IsNullOrWhiteSpace(LibraryDir)
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "VMForge")
+        : Environment.ExpandEnvironmentVariables(LibraryDir.Trim());
 
     public static Settings Load()
     {

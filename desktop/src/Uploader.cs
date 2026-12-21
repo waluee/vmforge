@@ -1,194 +1,156 @@
-using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace VMForge.Desktop;
 
-/// <summary>
-/// Передача файлов в ВМ (перетаскивание в окно консоли).
-///  agent — через QEMU Guest Agent и API Proxmox (кусками по 45 КБ; работает без сети в госте);
-///  smb   — копированием в общую папку (\\сервер\vmforge\Inbox\имя-ВМ), которую гость видит через virtiofs.
-/// </summary>
+/// <summary>Передача файлов в ВМ: через общую папку (Inbox) или через QEMU Guest Agent.</summary>
 public sealed class Uploader
 {
-    const int Chunk = 45_000;   // после base64 ≤ 60 КиБ — лимит agent/file-write
-    readonly Pve pve;
+    public sealed record Progress(string Stage, string Name, long Done, long Total, string Dest);
+
     readonly Settings S;
+    readonly Engine engine;
+    public Uploader(Settings s, Engine e) { S = s; engine = e; }
 
-    public Uploader(Pve pve, Settings s) { this.pve = pve; S = s; }
-
-    public sealed record Progress(string State, string Name, long Done, long Total, string Message);
-
-    public async Task<string> Upload(string node, int vmid, string vmName, IReadOnlyList<string> paths, Action<Progress> report)
+    public async Task<string> Upload(Running run, List<string> paths, Action<Progress> report)
     {
-        var items = paths.Where(p => File.Exists(p) || Directory.Exists(p)).ToList();
-        if (items.Count == 0) throw new PveException("Нет файлов для передачи");
+        var r = run.Rec;
+        bool share = r.Share && engine.ShareRoot != null;
+        string method = S.UploadMethod == "auto" ? (share ? "share" : "agent") : S.UploadMethod;
+        if (method == "share" && !share) throw new VmfException("У этой машины нет общей папки — выберите в настройках передачу через агент");
+        return method == "share" ? await ToShare(r, paths, report) : await ToAgent(run, paths, report);
+    }
 
-        string method = S.UploadMethod;
-        if (method == "auto")
+    static IEnumerable<(string src, string rel)> Walk(List<string> paths)
+    {
+        foreach (var p in paths)
         {
-            if (await AgentAlive(node, vmid)) method = "agent";
-            else if (!string.IsNullOrWhiteSpace(S.SmbPath)) method = "smb";
-            else throw new PveException("Гостевой агент не отвечает, а общая SMB-папка не указана. Включите «QEMU Guest Agent» в разделе «Золотой образ» VMForge или укажите SMB-папку в настройках.");
-        }
-
-        var temp = new List<string>();
-        try
-        {
-            // Папки упаковываем в zip, в госте они распаковываются обратно.
-            var jobs = new List<(string File, string Name, bool Expand)>();
-            foreach (var p in items)
-            {
-                if (Directory.Exists(p) && method == "agent")
-                {
-                    var zip = Path.Combine(Path.GetTempPath(), "vmforge-" + Guid.NewGuid().ToString("N") + ".zip");
-                    report(new Progress("progress", Path.GetFileName(p), 0, 0, "Упаковка папки…"));
-                    await Task.Run(() => ZipFile.CreateFromDirectory(p, zip, CompressionLevel.Fastest, true));
-                    temp.Add(zip);
-                    jobs.Add((zip, Path.GetFileName(p.TrimEnd('\\', '/')), true));
-                }
-                else jobs.Add((p, Path.GetFileName(p.TrimEnd('\\', '/')), false));
-            }
-
-            if (method == "agent")
-            {
-                long total = jobs.Sum(j => new FileInfo(j.File).Length), done = 0;
-                foreach (var j in jobs)
-                    done = await ViaAgent(node, vmid, j.File, j.Name, j.Expand, done, total, report);
-                return S.GuestFolder;
-            }
-            return await ViaSmb(vmName, items, report);
-        }
-        finally
-        {
-            foreach (var t in temp) try { File.Delete(t); } catch { /* пусто */ }
+            if (File.Exists(p)) { yield return (p, Path.GetFileName(p)); continue; }
+            if (!Directory.Exists(p)) continue;
+            var baseDir = Path.GetDirectoryName(Path.GetFullPath(p).TrimEnd('\\'))!;
+            yield return (p, Path.GetRelativePath(baseDir, p) + "\\");          // папка (в т.ч. пустая)
+            foreach (var d in Directory.EnumerateDirectories(p, "*", SearchOption.AllDirectories)) yield return (d, Path.GetRelativePath(baseDir, d) + "\\");
+            foreach (var f in Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)) yield return (f, Path.GetRelativePath(baseDir, f));
         }
     }
 
-    async Task<bool> AgentAlive(string node, int vmid)
+    async Task<string> ToShare(VmRecord r, List<string> paths, Action<Progress> report)
     {
-        try { await pve.Post(Pve.Vm(node, vmid) + "/agent/ping"); return true; }
-        catch { return false; }
+        var inbox = Path.Combine(engine.ShareRoot, "Inbox");
+        var items = Walk(paths).ToList();
+        long total = items.Where(i => !i.rel.EndsWith('\\')).Sum(i => new FileInfo(i.src).Length), done = 0;
+        foreach (var (src, rel) in items)
+        {
+            var dst = Path.Combine(inbox, rel);
+            if (rel.EndsWith('\\')) { Directory.CreateDirectory(dst); continue; }
+            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            await using (var i = File.OpenRead(src))
+            await using (var o = File.Create(dst))
+            {
+                var buf = new byte[1 << 20]; int n;
+                while ((n = await i.ReadAsync(buf)) > 0) { await o.WriteAsync(buf.AsMemory(0, n)); done += n; report(new Progress("copy", rel, done, total, null)); }
+            }
+        }
+        return $"{r.ShareLetter}:\\Inbox";
     }
 
-    async Task<long> ViaAgent(string node, int vmid, string file, string name, bool expand, long done, long total, Action<Progress> report)
-    {
-        var dir = @"C:\Windows\Temp\vmforge-up\" + Guid.NewGuid().ToString("N");
-        await Exec(node, vmid, $"New-Item -ItemType Directory -Force -LiteralPath {Q(dir)} | Out-Null");
+    /* ---------------- QEMU Guest Agent ---------------- */
 
-        var buf = new byte[Chunk];
-        int part = 0;
-        await using (var fs = File.OpenRead(file))
+    sealed class Qga : IDisposable
+    {
+        readonly TcpClient tcp = new();
+        StreamReader rd; StreamWriter wr;
+
+        public static async Task<Qga> Open(int port)
         {
-            int n;
-            while ((n = await ReadFull(fs, buf)) > 0)
+            var q = new Qga();
+            try
             {
-                await pve.Post(Pve.Vm(node, vmid) + "/agent/file-write", new
-                {
-                    file = $@"{dir}\{part++:D7}.part",
-                    content = Convert.ToBase64String(buf, 0, n),
-                    encode = 0,
-                });
-                done += n;
-                report(new Progress("progress", name, done, total, null));
+                await q.tcp.ConnectAsync(IPAddress.Loopback, port);
+                var s = q.tcp.GetStream();
+                q.rd = new StreamReader(s, new UTF8Encoding(false));
+                q.wr = new StreamWriter(s, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+                // guest-sync: отбросить хвосты прошлых сессий
+                var id = Random.Shared.Next(1, int.MaxValue);
+                var t = q.Call("guest-sync", new { id });
+                if (await Task.WhenAny(t, Task.Delay(5000)) != t) throw new TimeoutException();
+                while ((await t)?.GetValue<long>() != id) t = q.ReadReturn();
+                return q;
+            }
+            catch (Exception e) when (e is not VmfException)
+            {
+                q.Dispose();
+                throw new VmfException("Агент в ВМ не отвечает. Нужен QEMU Guest Agent (пункт «QEMU Guest Agent» в настройках образа) — или включите машине общую папку.");
             }
         }
 
-        var script = $@"
-$ErrorActionPreference = 'Stop'
-$src = {Q(dir)}; $dstDir = {Q(S.GuestFolder)}; $name = {Q(name)}; $expand = ${(expand ? "true" : "false")}
-New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
-if ($expand) {{ $target = Join-Path $src 'upload.zip' }} else {{
-  $target = Join-Path $dstDir $name
-  $base = [IO.Path]::GetFileNameWithoutExtension($name); $ext = [IO.Path]::GetExtension($name); $i = 2
-  while (Test-Path -LiteralPath $target) {{ $target = Join-Path $dstDir ""$base ($i)$ext""; $i++ }}
-}}
-$out = [IO.File]::Create($target)
-try {{
-  Get-ChildItem -LiteralPath $src -Filter *.part | Sort-Object Name | ForEach-Object {{
-    $b = [IO.File]::ReadAllBytes($_.FullName); $out.Write($b, 0, $b.Length)
-  }}
-}} finally {{ $out.Close() }}
-if ($expand) {{ Expand-Archive -LiteralPath $target -DestinationPath $dstDir -Force }}
-Remove-Item -LiteralPath $src -Recurse -Force
-";
-        report(new Progress("progress", name, done, total, "Сборка файла в ВМ…"));
-        await Exec(node, vmid, script);
-        return done;
-    }
-
-    static async Task<int> ReadFull(Stream s, byte[] buf)
-    {
-        int got = 0;
-        while (got < buf.Length)
+        async Task<JsonNode> ReadReturn()
         {
-            int n = await s.ReadAsync(buf.AsMemory(got));
-            if (n == 0) break;
-            got += n;
+            while (true)
+            {
+                var line = await rd.ReadLineAsync() ?? throw new VmfException("Агент закрыл соединение");
+                line = line.Trim('\xff', ' ', '\r');
+                if (line.Length == 0) continue;
+                JsonNode n;
+                try { n = JsonNode.Parse(line); } catch { continue; }
+                if (n is not JsonObject o) continue;
+                if (o["error"] is JsonNode e) throw new VmfException("Агент: " + (e["desc"]?.GetValue<string>() ?? "ошибка"));
+                if (o.ContainsKey("return")) return o["return"];
+            }
         }
-        return got;
+
+        public async Task<JsonNode> Call(string cmd, object args = null)
+        {
+            var msg = new Dictionary<string, object> { ["execute"] = cmd };
+            if (args != null) msg["arguments"] = args;
+            await wr.WriteLineAsync(JsonSerializer.Serialize(msg));
+            return await ReadReturn();
+        }
+
+        public void Dispose() => tcp.Dispose();
     }
 
-    static string Q(string s) => "'" + (s ?? "").Replace("'", "''") + "'";
-
-    /// <summary>Запускает PowerShell в госте через агент и ждёт завершения.</summary>
-    async Task Exec(string node, int vmid, string script)
+    async Task<string> ToAgent(Running run, List<string> paths, Action<Progress> report)
     {
-        var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-        var r = await pve.Post(Pve.Vm(node, vmid) + "/agent/exec", new
+        using var q = await Qga.Open(run.Info.QgaPort);
+        var dest = S.GuestFolder.TrimEnd('\\');
+        var items = Walk(paths).ToList();
+        long total = items.Where(i => !i.rel.EndsWith('\\')).Sum(i => new FileInfo(i.src).Length), done = 0;
+        var dirs = items.Where(i => i.rel.EndsWith('\\')).Select(i => dest + "\\" + i.rel.TrimEnd('\\')).Prepend(dest).ToList();
+        var ps = string.Join("; ", dirs.Select(d => "New-Item -ItemType Directory -Force -Path '" + d.Replace("'", "''") + "' | Out-Null"));
+        var pid = await q.Call("guest-exec", new Dictionary<string, object>
         {
-            command = new[] { "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc },
+            ["path"] = "powershell.exe",
+            ["arg"] = new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(ps)) },
+            ["capture-output"] = false,
         });
-        var pid = Pve.Str(r, "pid");
-        var until = DateTime.UtcNow.AddMinutes(10);
-        while (DateTime.UtcNow < until)
+        var id = pid?["pid"]?.GetValue<long>() ?? 0;
+        for (int k = 0; k < 200; k++)
         {
-            await Task.Delay(400);
-            var st = await pve.Get(Pve.Vm(node, vmid) + "/agent/exec-status?pid=" + pid);
-            if (Pve.Str(st, "exited") is "1" or "True" or "true")
-            {
-                var code = Pve.Str(st, "exitcode");
-                if (code != null && code != "0")
-                    throw new PveException("Ошибка в госте: " + (Pve.Str(st, "err-data") ?? Pve.Str(st, "out-data") ?? "код " + code).Trim());
-                return;
-            }
+            var st = await q.Call("guest-exec-status", new { pid = id });
+            if (st?["exited"]?.GetValue<bool>() == true) break;
+            await Task.Delay(150);
         }
-        throw new PveException("Команда в госте выполняется слишком долго");
-    }
-
-    async Task<string> ViaSmb(string vmName, List<string> items, Action<Progress> report)
-    {
-        var safe = string.Concat((vmName ?? "vm").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
-        var dst = Path.Combine(S.SmbPath, "Inbox", safe);
-        Directory.CreateDirectory(dst);
-
-        var files = new List<(string Src, string Dst)>();
-        foreach (var p in items)
+        foreach (var (src, rel) in items.Where(i => !i.rel.EndsWith('\\')))
         {
-            if (Directory.Exists(p))
+            var target = dest + "\\" + rel;
+            var h = (await q.Call("guest-file-open", new Dictionary<string, object> { ["path"] = target, ["mode"] = "wb" }))!.GetValue<long>();
+            try
             {
-                var root = Path.Combine(dst, Path.GetFileName(p.TrimEnd('\\', '/')));
-                foreach (var f in Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories))
-                    files.Add((f, Path.Combine(root, Path.GetRelativePath(p, f))));
+                await using var i = File.OpenRead(src);
+                var buf = new byte[48 * 1024]; int n;
+                while ((n = await i.ReadAsync(buf)) > 0)
+                {
+                    await q.Call("guest-file-write", new Dictionary<string, object> { ["handle"] = h, ["buf-b64"] = Convert.ToBase64String(buf, 0, n) });
+                    done += n;
+                    report(new Progress("copy", rel, done, total, null));
+                }
             }
-            else files.Add((p, Path.Combine(dst, Path.GetFileName(p))));
+            finally { try { await q.Call("guest-file-close", new { handle = h }); } catch { } }
         }
-
-        long total = files.Sum(f => new FileInfo(f.Src).Length), done = 0;
-        var buf = new byte[1 << 20];
-        foreach (var (src, target) in files)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(target));
-            await using var i = File.OpenRead(src);
-            await using var o = File.Create(target);
-            int n;
-            while ((n = await i.ReadAsync(buf)) > 0)
-            {
-                await o.WriteAsync(buf.AsMemory(0, n));
-                done += n;
-                report(new Progress("progress", Path.GetFileName(src), done, total, null));
-            }
-        }
-        return @"общая папка\Inbox\" + safe;
+        return dest;
     }
 }

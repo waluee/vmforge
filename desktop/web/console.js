@@ -1,4 +1,4 @@
-// VMForge Desktop — экран ВМ (noVNC поверх VNC-консоли Proxmox).
+// VMForge Desktop — экран ВМ (noVNC поверх VNC-сервера локального QEMU).
 import RFB from './novnc/core/rfb.js';
 
 const { rpc, on } = window.Bridge;
@@ -52,19 +52,21 @@ function connect(url, password) {
     rfb.focus();
     $('#st').className = 'dot running';
     if (clipMode !== 'off' && !info.vncClipboard)
-      toast('У этой ВМ не включён clipboard=vnc, поэтому общий буфер обмена не работает. Включите «Буфер обмена через консоль» в пресете (вкладка «Видео») или используйте «⌨ Напечатать».');
+      toast('У этой машины выключен общий буфер обмена (пресет, вкладка «Видео»). Можно использовать «⌨ Напечатать».');
+    if (info.accel === 'tcg') toast('Машина работает без аппаратного ускорения (WHPX недоступен) — будет очень медленно.', true);
     syncHostClipboard();
   });
   rfb.addEventListener('disconnect', e => {
     $('#st').className = 'dot';
     if (closing) return;
-    overlay(e.detail.clean ? 'Соединение с экраном ВМ закрыто (ВМ выключена или консоль открыта в другом месте).' : 'Связь с экраном ВМ потеряна.', [
+    rfb = null;
+    overlay(e.detail.clean ? 'Машина выключена или экран закрыт.' : 'Связь с экраном машины потеряна.', [
       ['Переподключиться', reconnect, 'primary'],
       ['К списку ВМ', back],
     ], true);
   });
   rfb.addEventListener('credentialsrequired', () => rfb.sendCredentials({ password }));
-  rfb.addEventListener('securityfailure', e => overlay('Proxmox отклонил подключение: ' + (e.detail.reason || 'ошибка безопасности'), [['Переподключиться', reconnect, 'primary'], ['К списку ВМ', back]], true));
+  rfb.addEventListener('securityfailure', e => overlay('QEMU отклонил подключение: ' + (e.detail.reason || 'ошибка безопасности'), [['Переподключиться', reconnect, 'primary'], ['К списку ВМ', back]], true));
   rfb.addEventListener('desktopname', e => { if (e.detail.name) document.title = e.detail.name; });
   rfb.addEventListener('clipboard', e => {
     if (clipMode !== 'fromVm' && clipMode !== 'both') return;
@@ -76,8 +78,13 @@ function connect(url, password) {
 async function reconnect() {
   overlay('Переподключение…');
   try {
-    const t = await rpc('vncTicket');
-    info.wsUrl = t.wsUrl; info.password = t.password;
+    let st = null;
+    try { st = await rpc('consoleInfo'); } catch (e) { /* выключена */ }
+    if (!st) {
+      overlay('Машина выключена.', [['▶ Включить', async () => { overlay('Запуск…'); try { await rpc('connect', { id: info.id, start: true, gateway: null }); } catch (e) { overlay('Не удалось запустить: ' + e.message, [['К списку ВМ', back]], true); } }, 'primary'], ['К списку ВМ', back]], true);
+      return;
+    }
+    info = st;
     connect(info.wsUrl, info.password);
   } catch (e) { overlay('Не удалось переподключиться: ' + e.message, [['Повторить', reconnect, 'primary'], ['К списку ВМ', back]], true); }
 }
@@ -191,10 +198,9 @@ on('upload', m => {
 
 function dropDest() {
   if (!info) return '';
-  const agentOk = info.agent && info.uploadMethod !== 'smb';
-  if (agentOk) return 'в папку ' + info.guestFolder;
-  if (info.smb) return 'в общую папку: Inbox\\' + info.name;
-  return 'нужен гостевой агент или общая SMB-папка (см. настройки)';
+  const viaShare = info.share && info.uploadMethod !== 'agent';
+  if (viaShare) return `в общую папку: ${info.shareLetter}:\\Inbox`;
+  return 'в папку ' + info.guestFolder + ' (через гостевой агент)';
 }
 let dragDepth = 0;
 document.addEventListener('dragenter', e => {
@@ -230,7 +236,7 @@ function menu(anchor, items) {
 
 async function power(action, label, confirmText) {
   if (confirmText && !confirm(confirmText)) return;
-  try { await rpc('vmAction', { node: info.node, vmid: info.vmId, action }); toast(label); }
+  try { await rpc('action', { id: info.id, action }); toast(label); }
   catch (e) { toast(e.message, true); }
 }
 
@@ -241,21 +247,30 @@ $('#b-type').onclick = typeText;
 $('#b-files').onclick = () => rpc('pickFiles').catch(e => { $('#upload').hidden = true; toast('Передача не удалась: ' + e.message, true); });
 $('#b-power').onclick = e => menu(e.currentTarget, [
   ['⏻ Выключить (корректно)', () => power('shutdown', 'Отправлена команда выключения')],
-  ['↻ Перезагрузить', () => power('reboot', 'Перезагрузка…')],
-  ['⟲ Сброс (reset)', () => power('reset', 'ВМ сброшена', 'Жёсткий сброс ВМ? Несохранённые данные будут потеряны.')],
-  ['■ Принудительно остановить', () => power('stop', 'ВМ остановлена', 'Принудительно остановить ВМ? Это как выдернуть питание.')],
+  ['⟲ Сброс (reset)', () => power('reset', 'Машина сброшена', 'Жёсткий сброс? Несохранённые данные будут потеряны.')],
+  ['⏸ Пауза / продолжить', () => power(info.status === 'paused' ? 'resume' : 'pause', 'Готово')],
+  ['■ Выключить принудительно', () => power('poweroff', 'Машина выключена', 'Выключить принудительно? Это как выдернуть питание.')],
+  ['⌨ Win+R', () => rpc('sendKeys', { keys: ['meta_l-r'] })],
+  ['⌨ Alt+Tab', () => rpc('sendKeys', { keys: ['alt-tab'] })],
+  ['⌨ Ctrl+Shift+Esc', () => rpc('sendKeys', { keys: ['ctrl-shift-esc'] })],
 ]);
 $('#scale').onchange = e => { applyScale(); rpc('setPref', { key: 'scale', value: e.target.value }); if (rfb) rfb.focus(); };
 $('#clip').onchange = e => { clipMode = e.target.value; rpc('setPref', { key: 'clipboardMode', value: clipMode }); syncHostClipboard(); if (rfb) rfb.focus(); };
 document.addEventListener('contextmenu', e => { if (!e.target.closest('#bar')) e.preventDefault(); });
 
 on('fullscreen', m => { setFsUi(m.on); if (rfb) rfb.focus(); });
+on('vmStatus', m => {
+  if (!info || m.id !== info.id) return;
+  info.status = m.status;
+  // машина снова включилась (например, после первичной настройки и снимка) — подключиться заново
+  if (m.status === 'running' && !rfb && !closing) setTimeout(reconnect, 1500);
+});
 
 /* ---------------------------------------------------------------- старт */
 (async () => {
   try { info = await rpc('consoleInfo'); }
   catch (e) { overlay('Нет данных подключения: ' + e.message, [['К списку ВМ', back]], true); return; }
-  $('#title').textContent = `${info.name} · ${info.vmId}`;
+  $('#title').textContent = info.kind === 'template' ? `${info.name} · установка образа` : info.name;
   document.title = info.name;
   clipMode = info.clipboardMode;
   $('#clip').value = clipMode;

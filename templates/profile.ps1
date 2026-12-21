@@ -15,6 +15,8 @@ $Cfg = @{
   GpuName      = @@GPUNAME@@
   ExtendDisk   = @@EXTEND@@
   Final        = @@FINAL@@
+  ShareUrl     = @@SHAREURL@@
+  ShareLetter  = @@SHARELETTER@@
 }
 
 function Set-Reg([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord') {
@@ -83,12 +85,28 @@ if ($Phase -eq 'system') {
     } catch { Write-Warning "Задача для имени GPU: $_" }
   }
 
+  # 7. Общая папка VMForge Desktop (WebDAV через шлюз): служба WebClient и лимит размера файла 4 ГБ
+  if ($Cfg.ShareUrl) {
+    Set-Service WebClient -StartupType Automatic -ErrorAction SilentlyContinue
+    Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters' 'FileSizeLimitInBytes' 0xFFFFFFFF
+    Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters' 'FileAttributesLimitInBytes' 10000000
+  }
+
   Stop-Transcript | Out-Null
   exit 0
 }
 
 # ---------------- Phase user ----------------
 $Host.UI.RawUI.WindowTitle = 'Настройка завершается…'
+if ($Cfg.ShareUrl) {
+  Start-Service WebClient -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 30; $i++) {
+    net.exe use "$($Cfg.ShareLetter):" $Cfg.ShareUrl /persistent:yes | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Host "Общая папка подключена как $($Cfg.ShareLetter):"; break }
+    Start-Sleep -Seconds 4
+  }
+  try { (New-Object -ComObject Shell.Application).NameSpace("$($Cfg.ShareLetter):\").Self.Name = 'VMForge' } catch {}
+}
 try {
 @@EXTRAPS@@
 } catch { Write-Warning "Ошибка в пользовательских командах: $_" }

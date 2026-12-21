@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['desktop/**', 'js/**', 'css/**', 'index.html', 'templates/**', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'js/**', 'css/**', 'index.html', 'templates/**', 'installer/**', '.github/workflows/desktop.yml', '.github/release-notes.md']
   workflow_dispatch:
 
 permissions:
@@ -20,14 +20,61 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Версия
+        id: ver
+        shell: pwsh
+        run: |
+          if ('${{ github.ref }}' -like 'refs/tags/v*') { $v = '${{ github.ref_name }}'.TrimStart('v') }
+          else { $v = ([xml](Get-Content desktop/VMForge.Desktop.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1 }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "Версия: $v"
+
       - name: Собрать VMForge.exe
         shell: pwsh
-        run: ./desktop/publish.ps1 -Out dist-desktop
+        run: ./desktop/publish.ps1 -Out desktop/publish
+
+      - name: Собрать установщик
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          New-Item -ItemType Directory -Force installer/tools | Out-Null
+          Copy-Item "$env:ProgramFiles\7-Zip\7z.exe", "$env:ProgramFiles\7-Zip\7z.dll" installer/tools/
+          Copy-Item "$env:ProgramFiles\7-Zip\License.txt" installer/tools/7z-License.txt
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ steps.ver.outputs.version }}" installer/vmforge.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC: $LASTEXITCODE" }
+          Get-ChildItem dist-installer
+
+      - name: Проверить установщик (только для текущего пользователя, без прав администратора)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-installer/VMForge-Setup-*.exe | Select-Object -First 1).FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=qemu', "/LOG=$PWD\setup.log" -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\VMForge"
+          if (-not (Test-Path "$dir\VMForge.exe")) { Get-Content setup.log -Tail 60; throw 'VMForge.exe не установлен' }
+          if (-not (Test-Path "$dir\qemu\qemu-system-x86_64.exe")) { Get-Content setup.log -Tail 60; Get-ChildItem "$dir\qemu" -ErrorAction SilentlyContinue | Select-Object -First 30; throw 'QEMU не распакован' }
+          & "$dir\qemu\qemu-system-x86_64.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'qemu-system не запускается' }
+          & "$dir\qemu\qemu-img.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'qemu-img не запускается' }
+          # устройства и прошивки, которые использует VMForge, должны загружаться
+          $q = Start-Process "$dir\qemu\qemu-system-x86_64.exe" -PassThru -RedirectStandardError qerr.txt -ArgumentList @(
+            '-machine', 'q35', '-accel', 'tcg', '-display', 'none', '-nodefaults', '-S',
+            '-drive', "if=pflash,format=raw,readonly=on,file=$dir\qemu\share\edk2-x86_64-code.fd",
+            '-device', 'VGA', '-device', 'qemu-xhci', '-device', 'e1000e', '-device', 'virtio-net-pci', '-device', 'virtio-serial-pci',
+            '-vnc', '127.0.0.1:50,websocket=127.0.0.1:5799')
+          Start-Sleep 6
+          if ($q.HasExited) { Get-Content qerr.txt; throw 'QEMU завершился: не хватает файлов' }
+          Stop-Process -Id $q.Id -Force
+          '{0:N0} МБ в папке qemu' -f ((Get-ChildItem "$dir\qemu" -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path "$dir\VMForge.exe") { throw 'удаление не сработало' }
+          'Установка и удаление: OK'
 
       - uses: actions/upload-artifact@v4
         with:
           name: VMForge-win-x64
-          path: dist-desktop/VMForge.exe
+          path: |
+            dist-installer/VMForge-Setup-*.exe
+            desktop/publish/VMForge.exe
 
       - name: Релиз
         if: startsWith(github.ref, 'refs/tags/v')
@@ -35,5 +82,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Copy-Item dist/vmforge.html dist-desktop/vmforge.html
-          gh release create "${{ github.ref_name }}" dist-desktop/VMForge.exe dist-desktop/vmforge.html --title "VMForge ${{ github.ref_name }}" --generate-notes
+          $setup = (Get-ChildItem dist-installer/VMForge-Setup-*.exe | Select-Object -First 1).FullName
+          Copy-Item desktop/publish/VMForge.exe VMForge-portable.exe
+          Copy-Item dist/vmforge.html vmforge.html
+          $notes = if (Test-Path .github/release-notes.md) { @('--notes-file', '.github/release-notes.md') } else { @('--generate-notes') }
+          gh release create "${{ github.ref_name }}" $setup VMForge-portable.exe vmforge.html --title "VMForge ${{ github.ref_name }}" @notes

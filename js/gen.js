@@ -159,8 +159,10 @@ const XMLNS = 'xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://sche
 const comp = (name, body) => `    <component name="${name}" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">\n${body}\n    </component>`;
 const findVolPs = (label, file, args = '') => `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Normal -Command "$d=[IO.DriveInfo]::GetDrives()|?{$_.IsReady -and $_.VolumeLabel -eq '${label}'}|select -First 1; if($d){&amp; ($d.Name+'${file}') ${args}}"`;
 
-function genTplUnattend(ws) {
+function genTplUnattend(ws, opt = {}) {
   const c = makeCtx(ws), T = c.T;
+  // Локальный QEMU: нет TPM и Secure Boot — снимаем проверки установщика Windows 11
+  const lab = opt.labConfig ? `\n      <RunSynchronous>\n${['BypassTPMCheck', 'BypassSecureBootCheck', 'BypassRAMCheck', 'BypassCPUCheck', 'BypassStorageCheck'].map((k, i) => `        <RunSynchronousCommand wcm:action="add"><Order>${i + 1}</Order><Path>reg.exe add HKLM\\SYSTEM\\Setup\\LabConfig /v ${k} /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>`).join('\n')}\n      </RunSynchronous>` : '';
   const lang = S(T('uiLang')).trim();
   const user = xmlE(S(T('installUser'))), pass = xmlE(T('installPass'));
   const drv = T('diskBus') === 'scsi'
@@ -196,7 +198,7 @@ ${intl}${drv}${comp('Microsoft-Windows-Setup', `      <DiskConfiguration>
       <UserData>
         <ProductKey><Key>${xmlE(T('productKey'))}</Key><WillShowUI>OnError</WillShowUI></ProductKey>
         <AcceptEula>true</AcceptEula>
-      </UserData>`)}
+      </UserData>${lab}`)}
   </settings>
   <settings pass="specialize">
 ${comp('Microsoft-Windows-Shell-Setup', '      <ComputerName>GOLDEN</ComputerName>')}
@@ -318,13 +320,14 @@ ${comp('Microsoft-Windows-Shell-Setup', `      <OOBE>
 `;
 }
 
-function genProfPs1(ws, p) {
+function genProfPs1(ws, p, opt = {}) {
   const c = makeCtx(ws, p), g = c.g;
   return fill(TEMPLATE('t-profile'), {
     NAME: S(g('name')), VMID: g('vmid'), DATE: new Date().toISOString().slice(0, 16).replace('T', ' '),
     TPLUSER: psq(S(c.T('installUser'))), MACHINEGUID: psq(S(g('machineGuid'))),
     NOIPV6: psBool(g('noIpv6')), NOTELEMETRY: psBool(g('noTelemetry')),
     GPUNAME: psq(S(g('gpuName'))), EXTEND: psBool(!!g('diskGrow')), FINAL: psq(finalAction(c)),
+    SHAREURL: psq(opt.shareUrl || ''), SHARELETTER: psq(opt.shareLetter || ''),
   }).split('@@EXTRAPS@@').join(g('extraPs') || '# (нет)');
 }
 

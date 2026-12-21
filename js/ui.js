@@ -85,7 +85,7 @@ function commit(scope, obj, f, val) {
 function buildField(f, obj, scope) {
   const wrap = h('div', { class: 'fld' + (f.w === 2 || f.t === 'area' ? ' wide' : '') + (f.t === 'chk' ? ' chk' : '') });
   const def = h('span', { class: 'def' });
-  const lab = h('div', { class: 'lbl' }, f.l, def);
+  const lab = h('div', { class: 'lbl' }, fLabel(f), def);
   const msg = h('div', { class: 'msg' });
   let input, state;
   const ctl = h('div', { class: 'ctl' });
@@ -112,7 +112,7 @@ function buildField(f, obj, scope) {
   const reset = h('button', { type: 'button', class: 'ic', title: 'Вернуть рекомендуемое значение', onclick: () => { delete obj.v[f.k]; item.sync(); changed(); } }, '↺');
   ctl.append(reset);
   wrap.append(lab, ctl, msg);
-  if (f.h) wrap.append(h('div', { class: 'hint' }, f.h));
+  if (fHint(f)) wrap.append(h('div', { class: 'hint' }, fHint(f)));
 
   const item = {
     f, el: wrap,
@@ -167,7 +167,8 @@ function renderForm(list, obj, scope) {
   const box = h('div');
   let grid = null;
   for (const f of list) {
-    if (f.g) { box.append(h('h3', { class: 'grp' }, f.g)); grid = h('div', { class: 'grid' }); box.append(grid); continue; }
+    if (f.g !== undefined) { const t = gTitle(f); if (t) { box.append(h('h3', { class: 'grp' }, t)); grid = h('div', { class: 'grid' }); box.append(grid); } continue; }
+    if (!fieldOn(f)) continue;
     if (!grid) { grid = h('div', { class: 'grid' }); box.append(grid); }
     const it = buildField(f, obj, scope);
     grid.append(it.el); items.push(it);
@@ -194,9 +195,9 @@ function renderNav() {
   }, h('span', { class: 'ico' }, ico), h('span', { class: 'grow' }, h('span', { class: 't' }, title), sub ? h('span', { class: 's' }, sub) : null), badge);
 
   nav.append(h('div', { class: 'nav-sec' }, 'Инфраструктура'));
-  nav.append(item('host', '⌂', 'Хост и изолированная сеть', `${getH(ws, 'bridge')} · ${getH(ws, 'subnet')}.0/24`, badgeFor(cnt(i => i.scope === 'host'))));
+  nav.append(item('host', '⌂', IN_APP ? 'Сеть и общая папка' : 'Хост и изолированная сеть', IN_APP ? `${getH(ws, 'subnet')}.0/24 · ${bool(getH(ws, 'shareOn')) ? 'папка ' + getH(ws, 'shareLetter') + ':' : 'без папки'}` : `${getH(ws, 'bridge')} · ${getH(ws, 'subnet')}.0/24`, badgeFor(cnt(i => i.scope === 'host'))));
   nav.append(item('vpn', '⇄', 'VPN-шлюз и серверы', ws.vpn.outbounds.length ? ws.vpn.outbounds.map(o => obTag(ws, o)).join(', ') : 'нет серверов', badgeFor(cnt(i => i.scope === 'vpn' || i.scope === 'ob'))));
-  nav.append(item('tpl', '▣', 'Золотой образ Windows', `VM ${getT(ws, 'vmid')} · ${getT(ws, 'edition')}`, badgeFor(cnt(i => i.scope === 'tpl'))));
+  nav.append(item('tpl', '▣', 'Золотой образ Windows', IN_APP ? getT(ws, 'edition') : `VM ${getT(ws, 'vmid')} · ${getT(ws, 'edition')}`, badgeFor(cnt(i => i.scope === 'tpl'))));
 
   const sec = h('div', { class: 'nav-sec' }, `Профили (${ws.profiles.length})`, h('button', { class: 'small primary', type: 'button', onclick: newProfileDialog }, '+ Новый'));
   nav.append(sec);
@@ -204,7 +205,7 @@ function renderNav() {
   const q = view.filter.trim().toLowerCase();
   let shown = 0;
   for (const p of ws.profiles) {
-    const name = getP(ws, p, 'name'), sub = `${getP(ws, p, 'vmid')} · ${getP(ws, p, 'ip')} · ${getP(ws, p, 'outbound') || 'нет VPN'}`;
+    const name = getP(ws, p, 'name'), sub = `${IN_APP ? '' : getP(ws, p, 'vmid') + ' · '}${getP(ws, p, 'ip')} · ${getP(ws, p, 'outbound') || 'нет VPN'}`;
     const label = presetOf(getP(ws, p, 'preset')).label;
     if (q && !(name + ' ' + sub + ' ' + label + ' ' + getP(ws, p, 'hostname')).toLowerCase().includes(q)) continue;
     shown++;
@@ -216,7 +217,7 @@ function renderNav() {
   nav.append(h('div', { class: 'nav-sec' }, 'Результат'));
   const errs = issues.filter(i => i.level === 'error').length;
   nav.append(item('check', '✓', 'Проверка', errs ? `${errs} ошиб.` : issues.length ? `${issues.length} предупр.` : 'всё в порядке', errs ? h('span', { class: 'badge err' }, errs) : issues.length ? h('span', { class: 'badge warn' }, issues.length) : h('span', { class: 'badge ok' }, 'OK')));
-  nav.append(item('export', '⬇', 'Установщик и файлы', 'vmforge-install.sh'));
+  if (!IN_APP) nav.append(item('export', '⬇', 'Установщик и файлы', 'vmforge-install.sh'));
   nav.scrollTop = scroll;
 }
 
@@ -279,7 +280,8 @@ function diagramSvg() {
 }
 
 function pageHost(page) {
-  page.append(pageHead('Хост и изолированная сеть', 'Тестовые машины подключаются к отдельному мосту без физических портов. Единственный выход из него — контейнер-шлюз, который пропускает трафик только в туннель VLESS. Если xray упадёт, у машин просто пропадёт интернет: прямого маршрута нет.'));
+  if (IN_APP) page.append(pageHead('Сеть и общая папка', 'Машины подключены к отдельной виртуальной сети без выхода наружу. Единственный путь из неё — маленькая Linux-ВМ «шлюз», которая пропускает трафик только в туннель VLESS. Если xray упадёт, у машин просто пропадёт интернет: прямого маршрута нет. Шлюз запускается сам вместе с первой ВМ.'));
+  else page.append(pageHead('Хост и изолированная сеть', 'Тестовые машины подключаются к отдельному мосту без физических портов. Единственный выход из него — контейнер-шлюз, который пропускает трафик только в туннель VLESS. Если xray упадёт, у машин просто пропадёт интернет: прямого маршрута нет.'));
   const dia = h('div', { class: 'card' });
   page.append(dia);
   refreshers.push(() => { dia.innerHTML = ''; dia.append(diagramSvg()); });
@@ -349,7 +351,12 @@ function pageVpn(page) {
 /* ---------- шаблон ---------- */
 function pageTpl(page) {
   page.append(pageHead('Золотой образ Windows', 'Windows ставится один раз — полностью автоматически, без участия человека. Затем образ превращается в шаблон, и каждый профиль создаётся из него связанным клоном за несколько секунд.'));
-  page.append(h('div', { class: 'card' }, h('h3', null, 'Как это работает'), h('ol', { class: 'steps' },
+  if (IN_APP) page.append(h('div', { class: 'card' }, h('h3', null, 'Как это работает'), h('ol', { class: 'steps' },
+    h('li', null, 'Укажите ISO Windows 10/11 ниже (или кнопкой «Выбрать ISO…» в главном окне, раздел «Шаблоны»).'),
+    h('li', null, 'В главном окне нажмите «Создать образ». Программа создаёт ВМ и подключает флешку VMFTOOLS с Autounattend.xml: разметка диска, редакция, пользователь, пропуск OOBE и проверок TPM/Secure Boot — всё автоматически. Окно установки можно смотреть, но трогать не нужно.'),
+    h('li', null, 'При первом входе выполняется template-prep.ps1: драйверы, агенты, политики. Затем sysprep обобщает систему и ВМ выключается — образ готов.'),
+    h('li', null, 'Каждая ВМ из пресета — связанный клон образа (создаётся за секунды) со своим Unattend.xml: имя ПК, пользователь, регион, MachineGuid и SMBIOS.'))));
+  else page.append(h('div', { class: 'card' }, h('h3', null, 'Как это работает'), h('ol', { class: 'steps' },
     h('li', null, 'Загрузите ISO Windows 10/11 в хранилище Proxmox (ISO Images → Upload) и укажите его имя ниже. virtio-win установщик скачает сам.'),
     h('li', null, 'Установщик создаёт ВМ и подключает диск VMFTOOLS с Autounattend.xml: разметка диска, редакция, пользователь, пропуск OOBE — всё автоматически.'),
     h('li', null, 'При первом входе выполняется template-prep.ps1: драйверы, WinFsp, политики. Затем sysprep обобщает систему и выключает ВМ.'),
@@ -380,7 +387,7 @@ function pageProfile(page) {
     h('button', { type: 'button', onclick: () => { const q = duplicateProfile(ws, p); ws.profiles.push(q); changed(); go('profile', { pid: q.id }); toast('Создана копия с новыми идентификаторами'); } }, 'Дублировать'),
     h('button', { type: 'button', title: 'Новые серийные номера, MAC, UUID, MachineGuid, имя ПК', onclick: () => { const keep = { vmid: p.seed.vmid, ipHost: p.seed.ipHost }; p.seed = Object.assign(makeSeed(getP(ws, p, 'preset')), keep); for (const k of UNIQUE_KEYS) if (!['name', 'vmid', 'ip'].includes(k)) delete p.v[k]; changed(); renderPage(); toast('Идентификаторы перегенерированы'); } }, '🎲 Новые идентификаторы'),
     h('button', { type: 'button', onclick: () => download(`vmforge-profile-${alnum(getP(ws, p, 'name'))}.json`, JSON.stringify(exportProfiles([p]), null, 2), 'application/json') }, 'Экспорт профиля'),
-    h('button', { type: 'button', class: 'danger', onclick: () => modal('Удалить профиль?', h('p', null, `Профиль «${getP(ws, p, 'name')}» будет удалён из проекта. Уже созданная ВМ в Proxmox не пострадает.`), [{ label: 'Отмена' }, { label: 'Удалить', cls: 'danger', fn: () => { ws.profiles = ws.profiles.filter(x => x !== p); view.page = ws.profiles[0] ? 'profile' : 'host'; view.pid = ws.profiles[0]?.id; changed(); renderPage(); } }]) }, 'Удалить'))));
+    h('button', { type: 'button', class: 'danger', onclick: () => modal('Удалить профиль?', h('p', null, `Профиль «${getP(ws, p, 'name')}» будет удалён из проекта. Уже созданная ВМ не пострадает.`), [{ label: 'Отмена' }, { label: 'Удалить', cls: 'danger', fn: () => { ws.profiles = ws.profiles.filter(x => x !== p); view.page = ws.profiles[0] ? 'profile' : 'host'; view.pid = ws.profiles[0]?.id; changed(); renderPage(); } }]) }, 'Удалить'))));
   const sum = h('div', { class: 'summary' });
   page.append(sum);
   const tabs = h('div', { class: 'tabs' });
@@ -417,7 +424,7 @@ function pageCheck(page) {
   page.append(box);
   refreshers.push(() => {
     box.innerHTML = '';
-    if (!issues.length) { box.append(h('div', { class: 'banner ok' }, 'Всё в порядке — можно скачивать установщик.'), h('button', { class: 'primary', type: 'button', onclick: () => go('export') }, 'К установщику →')); return; }
+    if (!issues.length) { box.append(h('div', { class: 'banner ok' }, IN_APP ? 'Всё в порядке — можно создавать машины в главном окне.' : 'Всё в порядке — можно скачивать установщик.'), IN_APP ? null : h('button', { class: 'primary', type: 'button', onclick: () => go('export') }, 'К установщику →')); return; }
     const sorted = [...issues].sort((a, b) => (a.level === 'error' ? 0 : 1) - (b.level === 'error' ? 0 : 1));
     for (const i of sorted) box.append(h('div', { class: 'issue', onclick: () => go(...issueTarget(i)) },
       h('span', { class: 'lvl ' + i.level }, i.level === 'error' ? 'ошибка' : 'внимание'), h('span', { class: 'where' }, i.where + (i.label ? ' · ' + i.label : '')), h('span', null, i.msg)));
@@ -568,10 +575,11 @@ window.addEventListener('storage', e => {
 
 // Команды из адреса: #new — диалог нового профиля, #profile=<id> — открыть профиль, #import — выбрать файл.
 function hashCommand() {
-  const m = location.hash.match(/^#(new|import|profile=(.+))$/);
+  const m = location.hash.match(/^#(new|import|profile=(.+)|page=(host|vpn|tpl|check))$/);
   if (!m) return;
   history.replaceState(null, '', location.pathname);
-  if (m[1] === 'new') newProfileDialog();
+  if (m[3]) go(m[3]);
+  else if (m[1] === 'new') newProfileDialog();
   else if (m[1] === 'import') $('#file-input').click();
   else if (profById(decodeURIComponent(m[2]))) go('profile', { pid: decodeURIComponent(m[2]), tab: 'main' });
 }
