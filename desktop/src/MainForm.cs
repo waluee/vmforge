@@ -163,6 +163,7 @@ public sealed class MainForm : Form
             hostRamMb = (long)(new Microsoft.VisualBasic.Devices.ComputerInfo().TotalPhysicalMemory / 1048576),
             last = S.LastVm, lastWhen = S.LastWhen, fullscreen,
             virtioIso = File.Exists(VirtioIso) ? VirtioIso : null,
+            bundledIsos = BundledIsos(),
             version = Application.ProductVersion.Split('+')[0],
         };
     }
@@ -177,6 +178,30 @@ public sealed class MainForm : Form
             return !File.Exists(lib) && File.Exists(bundled) ? bundled : lib;
         }
     }
+    // ISO Windows, которые скачал установщик: <папка программы>\images\<префикс>-<язык>.iso
+    static readonly (string prefix, string title, string edition)[] KnownIsos =
+    {
+        ("Win11-Enterprise", "Windows 11 Enterprise 26H2 (ознакомительная)", "Windows 11 Enterprise Evaluation"),
+        ("Win11-LTSC2024", "Windows 11 Enterprise LTSC 2024 (ознакомительная)", "Windows 11 Enterprise LTSC 2024 Evaluation"),
+        ("WinServer2025", "Windows Server 2025 Standard (ознакомительная)", "Windows Server 2025 SERVERSTANDARD"),
+    };
+
+    static List<object> BundledIsos()
+    {
+        var res = new List<object>();
+        var dir = Path.Combine(AppContext.BaseDirectory, "images");
+        if (!Directory.Exists(dir)) return res;
+        foreach (var (prefix, title, edition) in KnownIsos)
+            foreach (var f in Directory.GetFiles(dir, prefix + "-*.iso").OrderBy(x => x))
+            {
+                var code = Path.GetFileNameWithoutExtension(f)[(prefix.Length + 1)..];
+                var parts = code.Split('-');
+                var lang = parts.Length == 2 ? parts[0].ToLowerInvariant() + "-" + parts[1].ToUpperInvariant() : code;
+                res.Add(new { path = f, title = $"{title}, {lang}", edition, lang, server = prefix.StartsWith("WinServer") });
+            }
+        return res;
+    }
+
     string VirtioDownloadPath => Path.Combine(engine.ImagesDir, "virtio-win.iso");
 
     object LibraryView() => new

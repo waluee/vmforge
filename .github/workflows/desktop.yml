@@ -49,7 +49,18 @@ jobs:
           $vsha = (Get-FileHash "$env:RUNNER_TEMP\virtio-win.iso" -Algorithm SHA256).Hash.ToLower()
           "virtio-win: $vurl`nSHA256 $vsha ({0:N0} байт)" -f (Get-Item "$env:RUNNER_TEMP\virtio-win.iso").Length
           Remove-Item "$env:RUNNER_TEMP\virtio-win.iso"
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ steps.ver.outputs.version }}" "/DVirtioSha256=$vsha" installer/vmforge.iss
+          # Debian: закреплённая сборка, сверка с официальным SHA512SUMS, затем SHA256 для установщика
+          $durl = (Select-String -Path installer/vmforge.iss -Pattern '#define DebianUrl "([^"]+)"').Matches[0].Groups[1].Value
+          curl.exe -fsSL -A VMForge-CI -o "$env:RUNNER_TEMP\debian.qcow2" $durl
+          if ($LASTEXITCODE -ne 0) { throw "debian: curl $LASTEXITCODE" }
+          $sums = curl.exe -fsSL -A VMForge-CI ($durl.Substring(0, $durl.LastIndexOf('/') + 1) + 'SHA512SUMS')
+          $want = ($sums | Where-Object { $_ -match [regex]::Escape($durl.Split('/')[-1]) + '$' }) -split '\s+' | Select-Object -First 1
+          $got = (Get-FileHash "$env:RUNNER_TEMP\debian.qcow2" -Algorithm SHA512).Hash.ToLower()
+          if (-not $want -or $got -ne $want.ToLower()) { throw "debian: SHA512 не совпал ($got / $want)" }
+          $dsha = (Get-FileHash "$env:RUNNER_TEMP\debian.qcow2" -Algorithm SHA256).Hash.ToLower()
+          "debian: $durl`nSHA256 $dsha (SHA512 совпал с SHA512SUMS)"
+          Remove-Item "$env:RUNNER_TEMP\debian.qcow2"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=${{ steps.ver.outputs.version }}" "/DVirtioSha256=$vsha" "/DDebianSha256=$dsha" installer/vmforge.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC: $LASTEXITCODE" }
           Get-ChildItem dist-installer
 
@@ -57,11 +68,14 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem dist-installer/VMForge-Setup-*.exe | Select-Object -First 1).FullName
-          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=qemu,virtio', "/LOG=$PWD\setup.log" -Wait
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=qemu,virtio,debian,win11ltsc', "/LOG=$PWD\setup.log" -Wait
           $dir = "$env:LOCALAPPDATA\Programs\VMForge"
           if (-not (Test-Path "$dir\VMForge.exe")) { Get-Content setup.log -Tail 60; throw 'VMForge.exe не установлен' }
           if (-not (Test-Path "$dir\qemu\qemu-system-x86_64.exe")) { Get-Content setup.log -Tail 60; Get-ChildItem "$dir\qemu" -ErrorAction SilentlyContinue | Select-Object -First 30; throw 'QEMU не распакован' }
           if ((Get-Item "$dir\drivers\virtio-win.iso" -ErrorAction SilentlyContinue).Length -lt 500MB) { Get-Content setup.log -Tail 60; throw 'virtio-win.iso не установлен' }
+          if ((Get-Item "$dir\images\debian-13-genericcloud-amd64.qcow2" -ErrorAction SilentlyContinue).Length -lt 200MB) { Get-Content setup.log -Tail 60; throw 'образ Debian не установлен' }
+          if ((Get-Item "$dir\images\Win11-LTSC2024-en-us.iso" -ErrorAction SilentlyContinue).Length -lt 4GB) { Get-Content setup.log -Tail 60; throw 'ISO Windows 11 LTSC не установлен' }
+          Get-ChildItem "$dir\images", "$dir\drivers" | Format-Table Name, Length -AutoSize | Out-String
           & "$dir\qemu\qemu-system-x86_64.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'qemu-system не запускается' }
           & "$dir\qemu\qemu-img.exe" --version; if ($LASTEXITCODE -ne 0) { throw 'qemu-img не запускается' }
           # устройства и прошивки, которые использует VMForge, должны загружаться
@@ -77,6 +91,7 @@ jobs:
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
           Start-Sleep 3
           if (Test-Path "$dir\VMForge.exe") { throw 'удаление не сработало' }
+          if (Test-Path "$dir\images") { throw 'удаление не убрало images' }
           'Установка и удаление: OK'
 
       - uses: actions/upload-artifact@v4

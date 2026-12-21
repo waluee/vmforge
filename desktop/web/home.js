@@ -230,15 +230,38 @@ function newTemplateDialog() {
   const vio = h('input', { type: 'text', value: T('virtioPath') || st.virtioIso || '', placeholder: 'не обязательно, но нужно для буфера обмена и перетаскивания' });
   const pick = (inp, title) => h('button', { type: 'button', class: 'small', onclick: async () => { const f = await rpc('pickFile', { title, filter: 'Образ диска (*.iso)|*.iso|Все файлы|*.*' }); if (f) inp.value = f; } }, 'Выбрать…');
   const needVirtio = localTplSpec(ws).needVirtio;
+  // ISO, скачанные установщиком VMForge: редакция и язык известны заранее
+  const bundled = st.bundledIsos || [];
+  const bundledEd = new Set(bundled.map(b => b.edition));
+  const cur = T('winIsoPath');
+  let chosen = bundled.find(b => b.path === cur) || (!cur ? bundled[0] : null) || null;
+  if (chosen) iso.value = chosen.path;
+  const bsel = bundled.length ? h('select', { onchange: () => { chosen = bundled[+bsel.value] || null; if (chosen) iso.value = chosen.path; else if (bundled.some(b => b.path === iso.value)) iso.value = ''; isoRow.style.display = chosen ? 'none' : ''; sumUpd(); } },
+    ...bundled.map((b, i) => h('option', { value: i, selected: b === chosen }, b.title)), h('option', { value: -1, selected: !chosen }, 'Свой ISO…')) : null;
+  const summary = h('div', { class: 'faint', style: 'font-size:12.5px' });
+  const sumUpd = () => {
+    const ed = chosen ? chosen.edition : (bundledEd.has(T('edition')) ? '' : T('edition')) || 'Windows 11 Pro';
+    const lang = chosen ? chosen.lang : (T('uiLang') || 'как в ISO');
+    summary.textContent = `Редакция: ${ed} · язык ${lang} · диск ${T('diskSize')} ГБ · ${T('cores')} ядра · ${gb(+T('memory'))} · сеть при подготовке: ${{ gw: 'через VPN-шлюз', nat: 'напрямую (NAT)', none: 'нет' }[T('tplNet')]}`;
+  };
+  const isoRow = h('label', { style: chosen ? 'display:none' : '' }, 'Файл ISO', h('div', { class: 'frow' }, iso, pick(iso, 'ISO Windows')));
+  sumUpd();
   const dl = h('button', { type: 'button', class: 'small', onclick: async () => { await rpc('downloadVirtio'); toast('virtio-win.iso скачивается (~880 МБ) — прогресс вверху окна. Когда закончится, откройте этот диалог снова.'); } }, 'Скачать (~880 МБ)');
   modal('Подготовить образ Windows', h('div', { class: 'form' },
     h('p', { class: 'muted', style: 'margin:0' }, 'Windows установится сама по ответам из редактора (раздел «Золотой образ»): редакция, язык, служебный пользователь, драйверы и агенты. Займёт 20–60 минут; окно установки можно смотреть, но ничего нажимать не нужно. В конце sysprep выключит машину — образ готов.'),
-    h('label', null, 'ISO Windows 10/11', h('div', { class: 'frow' }, iso, pick(iso, 'ISO Windows'))),
+    bsel ? h('label', null, 'ISO Windows', bsel) : null,
+    bsel ? isoRow : h('label', null, 'ISO Windows 10/11', h('div', { class: 'frow' }, iso, pick(iso, 'ISO Windows'))),
     h('label', null, 'ISO virtio-win', h('div', { class: 'frow' }, vio, pick(vio, 'ISO virtio-win'), st.virtioIso ? null : dl)),
-    h('div', { class: 'faint', style: 'font-size:12.5px' }, `Редакция: ${T('edition')} · язык ${T('uiLang') || 'как в ISO'} · диск ${T('diskSize')} ГБ · ${T('cores')} ядра · ${gb(+T('memory'))} · сеть при подготовке: ${{ gw: 'через VPN-шлюз', nat: 'напрямую (NAT)', none: 'нет' }[T('tplNet')]}`),
+    summary,
     h('div', null, h('a', { onclick: () => rpc('openEditor', { hash: '#page=tpl' }) }, 'Изменить параметры образа в редакторе →'))),
     [{ label: 'Отмена' }, { label: 'Создать и запустить установку', cls: 'primary', fn: async () => {
       ws.tpl.v.winIsoPath = iso.value.trim();
+      if (chosen && chosen.path === ws.tpl.v.winIsoPath) {
+        // ознакомительные ISO: своя редакция и язык, ключ установки не нужен
+        Object.assign(ws.tpl.v, { edition: chosen.edition, uiLang: chosen.lang, productKey: ' ' });
+      } else if (bundledEd.has(ws.tpl.v.edition)) {
+        delete ws.tpl.v.edition; delete ws.tpl.v.uiLang; delete ws.tpl.v.productKey;
+      }
       if (vio.value.trim()) ws.tpl.v.virtioPath = vio.value.trim(); else delete ws.tpl.v.virtioPath;
       saveWs();
       if (!ws.tpl.v.winIsoPath) throw new Error('Укажите ISO Windows');

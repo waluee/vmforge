@@ -73,6 +73,8 @@ public sealed class Gateway
     string Serial => Path.Combine(Dir, "serial.log");
     string RunFile => Path.Combine(Dir, "run.json");
     string Image => Path.Combine(engine.ImagesDir, ImageName);
+    /// <summary>Образ, который скачал установщик VMForge (в папке программы).</summary>
+    static string BundledImage => Path.Combine(AppContext.BaseDirectory, "images", ImageName);
     public bool Running => proc != null && !proc.HasExited;
     public bool Configured => File.Exists(Path.Combine(Seed, "user-data"));
 
@@ -83,7 +85,7 @@ public sealed class Gateway
         var (state, msg) = ParseSerial();
         return new
         {
-            running = Running, configured = Configured, imageReady = File.Exists(Image), downloading,
+            running = Running, configured = Configured, imageReady = File.Exists(Image) || File.Exists(BundledImage), downloading,
             state = Running ? state : "stopped", message = Running ? msg : "", accel = Running ? Accel : "",
             shareOn = ShareOn, shareRoot = engine.ShareRoot,
             netRx = Running && info != null ? engine.HubStats(info.NetPort).rx : 0, netTx = Running && info != null ? engine.HubStats(info.NetPort).tx : 0,
@@ -188,6 +190,26 @@ public sealed class Gateway
         try
         {
             Directory.CreateDirectory(engine.ImagesDir);
+            if (File.Exists(BundledImage))
+            {
+                // копия в библиотеку: диск шлюза ссылается на образ, а папка программы меняется при обновлении/удалении
+                var tmp = Image + ".part";
+                await Task.Run(() =>
+                {
+                    using var src = File.OpenRead(BundledImage);
+                    using var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
+                    var buf = new byte[1 << 20]; long done = 0, total = src.Length; int n;
+                    var sw = Stopwatch.StartNew();
+                    while ((n = src.Read(buf)) > 0)
+                    {
+                        dst.Write(buf, 0, n); done += n;
+                        if (sw.ElapsedMilliseconds > 400) { emit("job", new { id = "gwimage", title = "Образ шлюза (копирование)", done, total }); sw.Restart(); }
+                    }
+                });
+                File.Move(tmp, Image, true);
+                emit("job", new { id = "gwimage", title = "Образ шлюза (Debian 13)", finished = true });
+                return;
+            }
             using var http = new HttpClient { Timeout = TimeSpan.FromHours(2) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("VMForge-Desktop");
             var sums = await http.GetStringAsync(ImageUrl + "SHA512SUMS");

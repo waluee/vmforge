@@ -512,7 +512,7 @@ const TPL_FIELDS = [
   { k: 'virtioPath', only: 'local', path: true, l: 'ISO virtio-win', t: 'text', d: '', w: 2, h: 'Пусто — программа предложит скачать virtio-win.iso (~880 МБ) с fedorapeople.org. Нужен для агента буфера обмена и перетаскивания файлов.' },
   { k: 'tplNet', only: 'local', l: 'Интернет при подготовке образа', t: 'sel', d: ctx => ctx.ws.vpn.outbounds.length ? 'gw' : 'nat', opts: [['gw', 'Через VPN-шлюз'], ['nat', 'Напрямую (NAT этого ПК)'], ['none', 'Без сети']], h: 'Образ ещё обезличен, но если важно, чтобы даже он не ходил в сеть напрямую — выберите шлюз. Без сети не установятся WinFsp и агент буфера обмена.' },
   { k: 'edition', l: 'Редакция (имя образа)', t: 'text', d: 'Windows 11 Pro', h: 'Точное имя из install.wim. Узнать: dism /Get-WimInfo /WimFile:X:\\sources\\install.wim' },
-  { k: 'productKey', l: 'Ключ установки', t: 'text', d: 'VK7JG-NPHTM-C97JM-9MPGT-3V66T', h: 'По умолчанию — общий ключ установки Pro от Microsoft: он не активирует систему, а только пропускает экран ввода ключа.' },
+  { k: 'productKey', l: 'Ключ установки', t: 'text', d: 'VK7JG-NPHTM-C97JM-9MPGT-3V66T', h: 'По умолчанию — общий ключ установки Pro от Microsoft: он не активирует систему, а только пропускает экран ввода ключа. Пробел — без ключа (ознакомительные ISO Enterprise и Server).' },
   { k: 'uiLang', l: 'Язык установщика', t: 'text', d: 'ru-RU', h: 'Должен совпадать с языком ISO. Очистите поле до пробела, чтобы установщик спросил сам.' },
   { k: 'diskSize', l: 'Диск, ГБ', t: 'num', d: 64 },
   { k: 'diskBus', l: 'Шина диска', t: 'sel', d: 'sata', opts: [['sata', 'SATA (реалистичная модель диска)'], ['scsi', 'VirtIO SCSI (быстрее, видно VirtIO)']], h: 'В SATA Windows видит модель диска «как у настоящего» (Samsung SSD …). Профиль может сменить шину при клонировании.' },
@@ -1020,8 +1020,7 @@ ${intl}${drv}${comp('Microsoft-Windows-Setup', `      <DiskConfiguration>
         </OSImage>
       </ImageInstall>
       <UserData>
-        <ProductKey><Key>${xmlE(T('productKey'))}</Key><WillShowUI>OnError</WillShowUI></ProductKey>
-        <AcceptEula>true</AcceptEula>
+${S(T('productKey')).trim() ? `        <ProductKey><Key>${xmlE(S(T('productKey')).trim())}</Key><WillShowUI>OnError</WillShowUI></ProductKey>\n` : ''}        <AcceptEula>true</AcceptEula>
       </UserData>${lab}`)}
   </settings>
   <settings pass="specialize">

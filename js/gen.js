@@ -196,8 +196,7 @@ ${intl}${drv}${comp('Microsoft-Windows-Setup', `      <DiskConfiguration>
         </OSImage>
       </ImageInstall>
       <UserData>
-        <ProductKey><Key>${xmlE(T('productKey'))}</Key><WillShowUI>OnError</WillShowUI></ProductKey>
-        <AcceptEula>true</AcceptEula>
+${S(T('productKey')).trim() ? `        <ProductKey><Key>${xmlE(S(T('productKey')).trim())}</Key><WillShowUI>OnError</WillShowUI></ProductKey>\n` : ''}        <AcceptEula>true</AcceptEula>
       </UserData>${lab}`)}
   </settings>
   <settings pass="specialize">
