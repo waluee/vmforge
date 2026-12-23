@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 170
     steps:
@@ -27,7 +27,7 @@ jobs:
           curl.exe -fsSL --parallel -A VMForge-CI -o qs.exe $u -o C:\lab\virtio.iso $v -o C:\lab\win.iso "https://go.microsoft.com/fwlink/?linkid=2289029&clcid=0x409&culture=en-us&country=us"
           & "$env:ProgramFiles\7-Zip\7z.exe" x -y -bd qs.exe -oC:\lab\q | Out-Null
           node .github/lab/e2e/spec.js C:\lab\win.iso C:\lab\virtio.iso C:\lab\spec.json; if ($LASTEXITCODE) { throw 'spec' }
-          dotnet run -c Release --project .github/lab/e2e -- C:\lab\spec.json "$PWD\out" C:\lab\q C:\lab\lib
+          dotnet run -c Release --project .github/lab/e2e -- C:\lab\spec.json "$PWD\out" C:\lab\q D:\vmflib
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
