@@ -482,9 +482,10 @@ public sealed class Engine : IDisposable
     }
 
     /// <summary>На диск образа ещё ничего не записано — загружаться нужно с ISO.</summary>
+    /// <summary>Файлы Windows ещё не скопированы: такую установку можно только начать заново с ISO.</summary>
     static bool DiskEmpty(VmRecord r)
     {
-        try { return new FileInfo(r.Disk).Length < 64L << 20; } catch { return true; }
+        try { return new FileInfo(r.Disk).Length < 3L << 30; } catch { return true; }
     }
 
     /// <summary>
@@ -512,27 +513,40 @@ public sealed class Engine : IDisposable
         {
             try { await Task.Delay(10000, ct); } catch { return; }
             if (run.Status != "running") { quiet.Restart(); continue; }
-            long io = 0;
-            try
-            {
-                foreach (var b in (await run.Qmp.Exec("query-blockstats")) as JsonArray)
-                    io += (b?["stats"]?["rd_bytes"]?.GetValue<long>() ?? 0) + (b?["stats"]?["wr_bytes"]?.GetValue<long>() ?? 0);
-            }
-            catch { continue; }
+            long io;
+            try { io = await DiskIo(run); } catch { continue; }
             if (io != last) { last = io; quiet.Restart(); continue; }
             if (quiet.Elapsed < limit) continue;
-            Log.Error("vm:" + id, $"Установка Windows не двигается {(int)quiet.Elapsed.TotalMinutes} мин: прочитано {io >> 20} МБ, на диск ничего не записано. Ускорение: {run.Accel}. {LastLog(run.Rec.LogFile)}");
+            Log.Error("vm:" + id, $"Установка Windows не двигается {(int)quiet.Elapsed.TotalMinutes} мин: обмен с дисками {io >> 20} МБ, Windows не скопирована. Ускорение: {run.Accel}. {LastLog(run.Rec.LogFile)}");
             try { await run.Qmp.Exec("screendump", new { filename = run.Rec.StallShot, format = "png" }); } catch (Exception e) { Log.Warn("vm:" + id, "Снимок экрана не сделан: " + e.Message); }
             emit("installStall", new { id, minutes = (int)quiet.Elapsed.TotalMinutes });
             return;
         }
     }
 
+    static async Task<long> DiskIo(Running run)
+    {
+        long io = 0;
+        foreach (var b in (await run.Qmp.Exec("query-blockstats")) as JsonArray)
+            io += (b?["stats"]?["rd_bytes"]?.GetValue<long>() ?? 0) + (b?["stats"]?["wr_bytes"]?.GetValue<long>() ?? 0);
+        return io;
+    }
+
+    /// <summary>Нажимаем пробел, пока не пошла загрузка с ISO: дальше он попал бы в кнопку Cancel установщика.</summary>
     async Task SpamKeys(Running run, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        while (!ct.IsCancellationRequested && sw.Elapsed < TimeSpan.FromSeconds(45) && IsRunning(run.Rec.Id))
+        var limit = TimeSpan.FromSeconds(run.Accel == "tcg" ? 300 : 120);
+        long start = -1;
+        while (!ct.IsCancellationRequested && sw.Elapsed < limit && IsRunning(run.Rec.Id))
         {
+            try
+            {
+                var io = await DiskIo(run);
+                if (start < 0) start = io;
+                if (io - start > 24L << 20) { Log.Info("vm:" + run.Rec.Id, $"Загрузка с ISO началась через {(int)sw.Elapsed.TotalSeconds} с"); return; }
+            }
+            catch { }
             try { await run.Qmp.Exec("send-key", new { keys = new[] { new { type = "qcode", data = "spc" } } }); } catch { }
             await Task.Delay(700, CancellationToken.None);
         }

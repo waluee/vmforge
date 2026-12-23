@@ -9,8 +9,10 @@ async Task Shot(string id, string name) { try { var r = e.Run(id); if (r?.Qmp !=
 string Qga(int port, string json) { using var c = new TcpClient("127.0.0.1", port); var s = c.GetStream(); s.ReadTimeout = 15000; s.Write(Encoding.UTF8.GetBytes(json + "\n")); return new StreamReader(s).ReadLine() ?? ""; }
 var t = await e.CreateTemplate(spec.GetProperty("tpl")); var t0 = DateTime.Now;
 var run = await e.Start(t.Id, default); L($"install accel={run.Accel}");
+long seen = 0; var moved = DateTime.Now;
 for (int i = 0; e.IsRunning(t.Id); i++) {
-  if ((DateTime.Now - t0).TotalMinutes > 100) { L("TIMEOUT install"); await Shot(t.Id, "timeout"); await e.Action(t.Id, "poweroff"); return 1; }
+  var len = new FileInfo(t.Disk).Length; if (len != seen) { seen = len; moved = DateTime.Now; }
+  if ((DateTime.Now - t0).TotalMinutes > 100 || (DateTime.Now - moved).TotalMinutes > 20) { L("TIMEOUT install"); await Shot(t.Id, "timeout"); await e.Action(t.Id, "poweroff"); return 1; }
   if (i % 4 == 0) { L($"install {(int)(DateTime.Now - t0).TotalMinutes} мин, диск {new FileInfo(t.Disk).Length >> 20} МБ"); await Shot(t.Id, $"i{i / 4:000}"); }
   await Task.Delay(15000);
 }

@@ -143,6 +143,9 @@ ${comp('Microsoft-Windows-Deployment', `      <RunSynchronous>
       </RunSynchronous>`)}
   </settings>
   <settings pass="oobeSystem">
+${comp('Microsoft-Windows-International-Core', `      <InputLocale>${xmlE(lang || 'en-US')}</InputLocale>
+      <SystemLocale>${xmlE(lang || 'en-US')}</SystemLocale>${lang ? `\n      <UILanguage>${xmlE(lang)}</UILanguage>` : ''}
+      <UserLocale>${xmlE(lang || 'en-US')}</UserLocale>`)}
 ${comp('Microsoft-Windows-Shell-Setup', `      <OOBE>
         <HideEULAPage>true</HideEULAPage>
         <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
@@ -197,6 +200,7 @@ function genProfUnattend(ws, p) {
   const c = makeCtx(ws, p), g = c.g;
   const user = xmlE(S(g('user'))), pass = xmlE(g('password')), full = xmlE(S(g('fullName')));
   const loc = xmlE(g('locale'));
+  const ui = S(c.T('uiLang')).trim(); // язык самой Windows: какой стоит в образе
   const autologon = bool(g('autologon')) ? `
       <AutoLogon>
         <Password><Value>${pass}</Value><PlainText>true</PlainText></Password>
@@ -222,7 +226,7 @@ ${comp('Microsoft-Windows-Deployment', `      <RunSynchronous>
   </settings>
   <settings pass="oobeSystem">
 ${comp('Microsoft-Windows-International-Core', `      <InputLocale>${xmlE(S(g('keyboard')))}</InputLocale>
-      <SystemLocale>${loc}</SystemLocale>
+      <SystemLocale>${loc}</SystemLocale>${ui ? `\n      <UILanguage>${xmlE(ui)}</UILanguage>` : ''}
       <UserLocale>${loc}</UserLocale>`)}
 ${comp('Microsoft-Windows-Shell-Setup', `      <OOBE>
         <HideEULAPage>true</HideEULAPage>
