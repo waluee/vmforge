@@ -60,6 +60,7 @@ function connect(url, password) {
     $('#st').className = 'dot';
     if (closing) return;
     rfb = null;
+    if (info.reboot) { overlay('Машина перезагружается…'); return; }
     overlay(e.detail.clean ? 'Машина выключена или экран закрыт.' : 'Связь с экраном машины потеряна.', [
       ['Переподключиться', reconnect, 'primary'],
       ['К списку ВМ', back],
@@ -274,6 +275,9 @@ on('fullscreen', m => { setFsUi(m.on); if (rfb) rfb.focus(); });
 on('vmStatus', m => {
   if (!info || m.id !== info.id) return;
   info.status = m.status;
+  info.reboot = !!m.reboot || (info.reboot && m.status !== 'stopped' && m.status !== 'running');
+  if (info.reboot && !rfb) overlay('Машина перезагружается…');
+  if (m.status === 'stopped' && !rfb && !closing) reconnect();
   // машина снова включилась (например, после первичной настройки и снимка) — подключиться заново
   if (m.status === 'running' && !rfb && !closing) setTimeout(reconnect, 1500);
 });

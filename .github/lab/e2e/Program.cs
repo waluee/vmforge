@@ -12,7 +12,7 @@ var run = await e.Start(t.Id, default); L($"install accel={run.Accel}");
 long seen = 0; var moved = DateTime.Now;
 for (int i = 0; e.IsRunning(t.Id); i++) {
   var len = new FileInfo(t.Disk).Length; if (len != seen) { seen = len; moved = DateTime.Now; }
-  if ((DateTime.Now - t0).TotalMinutes > 100 || (DateTime.Now - moved).TotalMinutes > 20) { L("TIMEOUT install"); await Shot(t.Id, "timeout"); await e.Action(t.Id, "poweroff"); return 1; }
+  if ((DateTime.Now - t0).TotalMinutes > 100 || (DateTime.Now - moved).TotalMinutes > 20) { L("TIMEOUT install"); try { Log.Export(Path.Combine(outDir, "log.zip"), e, "lab"); } catch { } await Shot(t.Id, "timeout"); await e.Action(t.Id, "poweroff"); return 1; }
   if (i % 4 == 0) { L($"install {(int)(DateTime.Now - t0).TotalMinutes} мин, диск {new FileInfo(t.Disk).Length >> 20} МБ"); await Shot(t.Id, $"i{i / 4:000}"); }
   await Task.Delay(15000);
 }
@@ -25,6 +25,12 @@ while ((DateTime.Now - t0).TotalMinutes < 30) {
   var r = e.Run(v.Id); if (r == null || e.Get(v.Id).Pending) continue;
   try { var h = Qga(r.Info.QgaPort, "{\"execute\":\"guest-get-host-name\"}"); L("agent " + h); L("net " + Qga(r.Info.QgaPort, "{\"execute\":\"guest-network-get-interfaces\"}"));
     if (h.Contains(v.Hostname, StringComparison.OrdinalIgnoreCase)) { rc = 0; await Shot(v.Id, "final"); break; } } catch (Exception x) { L("agent: " + x.Message); }
+}
+if (rc == 0) {
+  rc = 5; var pid = e.Run(v.Id)!.Info.Pid; Qga(e.Run(v.Id)!.Info.QgaPort, "{\"execute\":\"guest-ping\"}");
+  try { using var c = new TcpClient("127.0.0.1", e.Run(v.Id)!.Info.QgaPort); c.GetStream().Write(Encoding.UTF8.GetBytes("{\"execute\":\"guest-shutdown\",\"arguments\":{\"mode\":\"reboot\"}}\n")); await Task.Delay(3000); } catch (Exception x) { L("reboot: " + x.Message); }
+  for (int i = 0; i < 24; i++) { await Task.Delay(10000); var r = e.Run(v.Id); if (r == null || r.Info.Pid == pid) continue;
+    try { var h = Qga(r.Info.QgaPort, "{\"execute\":\"guest-get-host-name\"}"); L("agent after reboot " + h); if (h.Contains(v.Hostname, StringComparison.OrdinalIgnoreCase)) { rc = 0; await Shot(v.Id, "rebooted"); break; } } catch (Exception x) { L("agent: " + x.Message); } }
 }
 L("rc " + rc); File.WriteAllText(Path.Combine(outDir, "gw-console.txt"), e.Gw.ConsoleText(600));
 try { Log.Export(Path.Combine(outDir, "log.zip"), e, "lab"); } catch (Exception x) { L("export " + x); rc = 4; }

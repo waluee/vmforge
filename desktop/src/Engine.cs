@@ -14,6 +14,7 @@ public sealed class Running
     public string Status = "starting";        // starting | running | paused | stopping
     public string Accel = "";
     public bool GuestShutdown;
+    public bool Reboot;                       // гость перезагружается: процесс QEMU нужно запустить заново
     public CancellationTokenSource KeySpam;
 }
 
@@ -29,6 +30,7 @@ public sealed class Engine : IDisposable
     readonly object sync = new();
     NetHub hub;
     DavServer dav;
+    bool stopping;                            // программа закрывается: машины больше не перезапускать
     public Gateway Gw { get; }
 
     public Engine(Settings s, Action<string, object> emit)
@@ -455,6 +457,10 @@ public sealed class Engine : IDisposable
         run.Qmp = await Qmp.Connect(run.Info.QmpPort, 20000);
         run.Qmp.OnEvent += (ev, data) => OnQmpEvent(run, ev, data);
         await run.Qmp.Exec("set_password", new { protocol = "vnc", password = run.Info.VncPassword });
+        // Перезагрузка внутри процесса QEMU под WHPX может повесить машину на чёрном экране,
+        // поэтому QEMU при перезагрузке завершается, а программа сразу запускает его заново.
+        try { await run.Qmp.Exec("set-action", new { reboot = "shutdown" }); }
+        catch (Exception e) { Log.Warn("vm:" + run.Rec.Id, "set-action: " + e.Message); }
         try
         {
             var acc = await run.Qmp.Exec("query-accelerators");
@@ -471,9 +477,13 @@ public sealed class Engine : IDisposable
         switch (ev)
         {
             case "SHUTDOWN":
-                run.GuestShutdown = data?["guest"]?.GetValue<bool>() == true;
-                run.Status = "stopping";
-                break;
+                var reason = data?["reason"]?.GetValue<string>() ?? "";
+                run.Reboot = reason is "guest-reset" or "host-qmp-system-reset";
+                run.GuestShutdown = !run.Reboot && data?["guest"]?.GetValue<bool>() == true;
+                run.Status = run.Reboot ? "starting" : "stopping";
+                if (!run.Reboot) break;
+                emit("vmStatus", new { id = run.Rec.Id, status = run.Status, reboot = true });
+                return;
             case "STOP": run.Status = "paused"; break;
             case "RESUME": run.Status = "running"; break;
             default: return;
@@ -555,10 +565,30 @@ public sealed class Engine : IDisposable
     async Task OnExit(Running run)
     {
         run.KeySpam?.Cancel();
+        // причина выключения приходит по QMP и может прочитаться чуть позже выхода процесса
+        for (int i = 0; i < 10 && !run.Reboot && !run.GuestShutdown; i++) await Task.Delay(100);
         lock (sync) running.Remove(run.Rec.Id);
         if (run.Info.NetPort > 0) hub?.Detach(run.Info.NetPort);
         run.Qmp?.Dispose();
         int code = 0; try { code = run.Proc.ExitCode; } catch { }
+        if (run.Reboot && !stopping)
+        {
+            Log.Info("vm:" + run.Rec.Id, "перезагрузка: QEMU запускается заново");
+            try { File.Delete(run.Rec.RunFile); } catch { }
+            try
+            {
+                await Start(run.Rec.Id, default);
+                emit("vmStatus", new { id = run.Rec.Id, status = "running" });
+            }
+            catch (Exception e)
+            {
+                Log.Error("vm:" + run.Rec.Id, "после перезагрузки не запустилась: " + e.Message);
+                emit("toast", new { text = "Машина не запустилась после перезагрузки: " + e.Message, error = true });
+                emit("vmStatus", new { id = run.Rec.Id, status = "stopped" });
+                emit("library", null);
+            }
+            return;
+        }
         if (code != 0) Log.Error("vm:" + run.Rec.Id, $"QEMU завершился с кодом {code}: {LastLog(run.Rec.LogFile)}");
         else Log.Info("vm:" + run.Rec.Id, "машина выключена" + (run.GuestShutdown ? " (из самой Windows)" : ""));
         try { File.Delete(run.Rec.RunFile); } catch { }
@@ -619,13 +649,12 @@ public sealed class Engine : IDisposable
         {
             case "shutdown": await run.Qmp.Exec("system_powerdown"); break;
             case "reset":
-                await run.Qmp.Exec("system_reset");
-                if (run.Rec.Kind == "template") BeginInstall(run);
+                await run.Qmp.Exec("system_reset");   // дальше сработает перезапуск в OnExit
                 break;
             case "pause": await run.Qmp.Exec("stop"); break;
             case "resume": await run.Qmp.Exec("cont"); break;
             case "poweroff":
-                run.GuestShutdown = false;
+                run.GuestShutdown = run.Reboot = false;
                 try { await run.Qmp.Exec("quit", null, 3000); } catch { }
                 await Task.Delay(1500);
                 try { if (!run.Proc.HasExited) run.Proc.Kill(); } catch { }
@@ -648,6 +677,7 @@ public sealed class Engine : IDisposable
     /// <summary>Выключить всё (при выходе из программы). Возвращает, когда процессы завершились или вышло время.</summary>
     public async Task ShutdownAll(bool hard, int timeoutMs)
     {
+        stopping = true;
         List<Running> list;
         lock (sync) list = running.Values.ToList();
         foreach (var r in list)
@@ -663,6 +693,11 @@ public sealed class Engine : IDisposable
 
     public void Dispose()
     {
+        // машины остаются работать без программы: перезагружаться они должны сами
+        stopping = true;
+        List<Running> list;
+        lock (sync) list = running.Values.ToList();
+        try { Task.Run(() => Task.WhenAll(list.Select(r => r.Qmp?.Exec("set-action", new { reboot = "reset" }, 2000) ?? Task.FromResult<JsonNode>(null)))).Wait(2500); } catch { }
         hub?.Dispose();
         dav?.Dispose();
     }
