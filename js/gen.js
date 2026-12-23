@@ -22,12 +22,20 @@ const tplMac = () => 'BC:24:11:00:23:28';
 const tplIp = ws => getH(ws, 'subnet') + '.9';
 
 /* ---------- xray ---------- */
+// Xray 26.12 убрал settings.vnext: адрес и пользователь теперь лежат прямо в settings.
+function flatVless(j) {
+  const srv = j.protocol === 'vless' && j.settings && Array.isArray(j.settings.vnext) && j.settings.vnext[0];
+  if (!srv) return j;
+  const { vnext, ...rest } = j.settings;
+  return { ...j, settings: { ...rest, address: srv.address, port: srv.port, encryption: 'none', ...((srv.users || [])[0] || {}) } };
+}
+
 function genOutbound(ws, o) {
   const g = k => obGet(ws, o, k);
   const tag = g('tag');
-  if (g('custom')) { const j = JSON.parse(g('custom')); j.tag = tag; return j; }
-  const user = { id: g('uuid'), encryption: 'none' };
-  const flow = g('flow'); if (flow && flow !== 'none') user.flow = flow;
+  if (g('custom')) { const j = flatVless(JSON.parse(g('custom'))); j.tag = tag; return j; }
+  const settings = { address: g('address'), port: +g('port'), id: g('uuid'), encryption: g('encryption') || 'none' };
+  const flow = g('flow'); if (flow && flow !== 'none') settings.flow = flow;
   const ss = { network: g('network') === 'tcp' ? 'raw' : g('network'), security: g('security') };
   if (g('security') === 'reality') ss.realitySettings = { serverName: g('sni'), fingerprint: g('fp'), publicKey: g('pbk'), shortId: g('sid'), spiderX: g('spx') };
   if (g('security') === 'tls') { ss.tlsSettings = { serverName: g('sni'), fingerprint: g('fp') }; if (g('alpn')) ss.tlsSettings.alpn = g('alpn').split(',').map(s => s.trim()).filter(Boolean); }
@@ -36,7 +44,7 @@ function genOutbound(ws, o) {
   if (n === 'httpupgrade') ss.httpupgradeSettings = { path: g('path'), host: g('host') };
   if (n === 'xhttp') ss.xhttpSettings = { path: g('path'), host: g('host'), mode: g('mode') };
   if (n === 'grpc') ss.grpcSettings = { serviceName: g('serviceName') };
-  return { tag, protocol: 'vless', settings: { vnext: [{ address: g('address'), port: +g('port'), users: [user] }] }, streamSettings: ss };
+  return { tag, protocol: 'vless', settings, streamSettings: ss };
 }
 
 function genXray(ws) {
@@ -76,7 +84,7 @@ function genServers(ws) {
   for (const o of ws.vpn.outbounds) {
     try {
       const j = genOutbound(ws, o);
-      const v = j.settings?.vnext?.[0] || j.settings || {};
+      const v = j.settings || {};
       if (v.address) lines.push(`${v.address} ${v.port || 443}`);
     } catch (e) { /* ошибку покажет валидатор */ }
   }
@@ -135,6 +143,9 @@ ${comp('Microsoft-Windows-Deployment', `      <RunSynchronous>
       </RunSynchronous>`)}
   </settings>
   <settings pass="oobeSystem">
+${comp('Microsoft-Windows-International-Core', `      <InputLocale>${xmlE(lang || 'en-US')}</InputLocale>
+      <SystemLocale>${xmlE(lang || 'en-US')}</SystemLocale>${lang ? `\n      <UILanguage>${xmlE(lang)}</UILanguage>` : ''}
+      <UserLocale>${xmlE(lang || 'en-US')}</UserLocale>`)}
 ${comp('Microsoft-Windows-Shell-Setup', `      <OOBE>
         <HideEULAPage>true</HideEULAPage>
         <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
@@ -189,6 +200,7 @@ function genProfUnattend(ws, p) {
   const c = makeCtx(ws, p), g = c.g;
   const user = xmlE(S(g('user'))), pass = xmlE(g('password')), full = xmlE(S(g('fullName')));
   const loc = xmlE(g('locale'));
+  const ui = S(c.T('uiLang')).trim(); // язык самой Windows: какой стоит в образе
   const autologon = bool(g('autologon')) ? `
       <AutoLogon>
         <Password><Value>${pass}</Value><PlainText>true</PlainText></Password>
@@ -214,7 +226,7 @@ ${comp('Microsoft-Windows-Deployment', `      <RunSynchronous>
   </settings>
   <settings pass="oobeSystem">
 ${comp('Microsoft-Windows-International-Core', `      <InputLocale>${xmlE(S(g('keyboard')))}</InputLocale>
-      <SystemLocale>${loc}</SystemLocale>
+      <SystemLocale>${loc}</SystemLocale>${ui ? `\n      <UILanguage>${xmlE(ui)}</UILanguage>` : ''}
       <UserLocale>${loc}</UserLocale>`)}
 ${comp('Microsoft-Windows-Shell-Setup', `      <OOBE>
         <HideEULAPage>true</HideEULAPage>

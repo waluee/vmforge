@@ -8,9 +8,9 @@
     <Nullable>disable</Nullable>
     <AssemblyName>VMForge</AssemblyName>
     <RootNamespace>VMForge.Desktop</RootNamespace>
-    <Version>2.2.0</Version>
+    <Version>2.3.0</Version>
     <Product>VMForge Desktop</Product>
-    <Description>Изолированные тестовые ВМ Windows на QEMU/WHPX с VPN-шлюзом xray, редактор пресетов VMForge</Description>
+    <Description>Изолированные тестовые ВМ Windows на QEMU/WHPX с VPN-шлюзом xray, редактор профилей VMForge</Description>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>

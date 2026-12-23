@@ -26,6 +26,7 @@ let ws = loadWs();          // настройки VMForge (профили, се�
 const busy = new Set();     // id, по которым идёт действие
 const jobs = {};            // загрузки: id → {title, done, total}
 let filter = '';
+let libSig = '';
 let lastAccel = '';
 
 function loadWs() {
@@ -72,8 +73,9 @@ async function act(fn, okText) {
 /* ============================================================ данные */
 async function refresh() {
   try { lib = await rpc('library'); } catch (e) { lib = lib || { items: [], gateway: {}, jobs: [] }; }
-  render();
-  renderTop();
+  // список перерисовывается, только когда что-то изменилось: без мелькания и лишней работы
+  const sig = JSON.stringify([lib, st, ws, [...busy], Object.keys(jobs), tab]);
+  if (sig !== libSig) { libSig = sig; render(); }
 }
 setInterval(() => { if (document.visibilityState === 'visible' && !document.querySelector('.overlay, .menu')) refresh(); }, 4000);
 
@@ -135,7 +137,7 @@ function folderField(initial, need, opts = {}) {
   };
   inp.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
   const browse = h('button', { type: 'button', class: 'small', onclick: async () => { const d = await rpc('pickFolder', { title: opts.title || 'Выберите папку' }); if (d) { inp.value = d; load(); } } }, 'Обзор…');
-  const reset = opts.def ? h('button', { type: 'button', class: 'small ghost', title: 'Папка по умолчанию: ' + opts.def, onclick: () => { inp.value = opts.def; load(); } }, '↺') : null;
+  const reset = opts.def ? h('button', { type: 'button', class: 'small ghost', title: 'Папка по умолчанию: ' + opts.def, onclick: () => { inp.value = opts.def; load(); } }, ico('undo')) : null;
   load();
   return {
     el: h('div', { class: 'folder' }, h('div', { class: 'frow' }, inp, browse, reset), bar, txt, msg),
@@ -157,7 +159,7 @@ function startProgress(v) {
     last = h('li', { class: 'run' }, text); steps.append(last);
   };
   const close = modal(`Запуск «${v.name}»`, h('div', { class: 'form' }, steps, err),
-    [{ label: '📄 Журнал QEMU', fn: () => { logDialog(v); return false; } }, { label: 'Закрыть' }], { sticky: true });
+    [{ label: 'Журнал', fn: () => { logViewer(v.id); return false; } }, { label: 'Закрыть' }], { sticky: true });
   step('Проверка файлов и места на диске…');
   return {
     step,
@@ -208,7 +210,7 @@ async function snapshotsDialog(v) {
     rows.append(h('div', { class: 'snaprow' },
       h('b', null, s.name), h('span', { class: 'faint' }, new Date(s.date).toLocaleString('ru-RU')),
       h('span', { style: 'flex:1' }),
-      h('button', { type: 'button', class: 'small', disabled: !off, onclick: async () => { if (!confirm(`Откатить «${v.name}» к снимку «${s.name}»? Изменения после снимка пропадут.`)) return; try { await rpc('snapshot', { id: v.id, op: 'revert', name: s.name }); toast('Откат выполнен'); close(); } catch (e) { toast(e.message, true); } } }, '⎌ Откатить'),
+      h('button', { type: 'button', class: 'small', disabled: !off, onclick: async () => { if (!confirm(`Откатить «${v.name}» к снимку «${s.name}»? Изменения после снимка пропадут.`)) return; try { await rpc('snapshot', { id: v.id, op: 'revert', name: s.name }); toast('Откат выполнен'); close(); } catch (e) { toast(e.message, true); } } }, 'Откатить'),
       h('button', { type: 'button', class: 'small danger', disabled: !off, onclick: async () => { if (!confirm(`Удалить снимок «${s.name}»?`)) return; try { await rpc('snapshot', { id: v.id, op: 'delete', name: s.name }); close(); snapshotsDialog(v); } catch (e) { toast(e.message, true); } } }, 'Удалить')));
   }
   close = modal(`Снимки — ${v.name}`, h('div', null,
@@ -216,7 +218,7 @@ async function snapshotsDialog(v) {
     rows,
     h('div', { class: 'frow', style: 'margin-top:12px' }, name)), [
     { label: 'Закрыть' },
-    { label: '📷 Сделать снимок', cls: 'primary', fn: async () => { if (!off) { toast('Сначала выключите машину', true); return false; } await rpc('snapshot', { id: v.id, op: 'create', name: name.value.trim() }); toast('Снимок создан'); } },
+    { label: 'Сделать снимок', cls: 'primary', fn: async () => { if (!off) { toast('Сначала выключите машину', true); return false; } await rpc('snapshot', { id: v.id, op: 'create', name: name.value.trim() }); toast('Снимок создан'); } },
   ]);
 }
 
@@ -231,17 +233,9 @@ function deleteDialog(v) {
     [{ label: 'Отмена' }, { label: 'Удалить', cls: 'danger', fn: async () => { await rpc('delete', { id: v.id }); toast('Удалено'); refresh(); } }]);
 }
 
-async function logDialog(v) {
-  let text = '';
-  try { text = v === 'gateway' ? await rpc('gwLog') : await rpc('log', { id: v.id }); } catch (e) { text = e.message; }
-  const pre = h('pre', { class: 'log' }, text || '(пусто)');
-  modal(v === 'gateway' ? 'Консоль VPN-шлюза' : `Журнал QEMU — ${v.name}`, pre, [{ label: 'Закрыть' }], { wide: true });
-  setTimeout(() => { pre.scrollTop = pre.scrollHeight; });
-}
-
 function menu(items, anchor) {
   document.querySelectorAll('.menu').forEach(m => m.remove());
-  const m = h('div', { class: 'menu' }, items.map(it => it === '-' ? h('hr') : it && h('button', { type: 'button', disabled: it.dis, onclick: () => { m.remove(); it.fn(); } }, it.label)));
+  const m = h('div', { class: 'menu' }, items.map(it => it === '-' ? h('hr') : it && h('button', { type: 'button', disabled: it.dis, class: it.danger ? 'danger' : '', onclick: () => { m.remove(); it.fn(); } }, it.icon ? ico(it.icon) : null, it.label)));
   document.body.append(m);
   const r = anchor.getBoundingClientRect();
   m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
@@ -252,20 +246,20 @@ function menu(items, anchor) {
 function vmMenu(v, anchor) {
   const run = v.status !== 'stopped', p = profById(v.profileId);
   menu([
-    { label: '▶ Запустить без открытия экрана', fn: () => startVm(v, false), dis: run },
-    { label: '⏻ Выключить (корректно)', fn: () => vmAction(v, 'shutdown', 'отправлена команда выключения'), dis: !run },
-    { label: '⟲ Сброс (reset)', fn: () => vmAction(v, 'reset', 'сброшена'), dis: !run },
-    v.status === 'paused' ? { label: '▶ Продолжить', fn: () => vmAction(v, 'resume') } : { label: '⏸ Пауза', fn: () => vmAction(v, 'pause'), dis: !run },
-    { label: '■ Выключить принудительно', fn: () => vmAction(v, 'poweroff', 'выключена'), dis: !run },
+    { icon: 'play', label: 'Запустить без открытия экрана', fn: () => startVm(v, false), dis: run },
+    { icon: 'power', label: 'Выключить (корректно)', fn: () => vmAction(v, 'shutdown', 'отправлена команда выключения'), dis: !run },
+    { icon: 'refresh', label: 'Сброс (reset)', fn: () => vmAction(v, 'reset', 'сброшена'), dis: !run },
+    v.status === 'paused' ? { icon: 'play', label: 'Продолжить', fn: () => vmAction(v, 'resume') } : { icon: 'pause', label: 'Пауза', fn: () => vmAction(v, 'pause'), dis: !run },
+    { icon: 'stop', label: 'Выключить принудительно', fn: () => vmAction(v, 'poweroff', 'выключена'), dis: !run },
     '-',
-    { label: '📷 Снимки…', fn: () => snapshotsDialog(v) },
-    { label: '✎ Переименовать…', fn: () => renameDialog(v) },
-    p ? { label: '✎ Открыть профиль в редакторе', fn: () => rpc('openEditor', { hash: '#profile=' + encodeURIComponent(p.id) }) } : null,
-    { label: '📁 Папка машины', fn: () => rpc('openFolder', { what: 'vm', id: v.id }) },
-    { label: '📄 Журнал QEMU', fn: () => logDialog(v) },
-    { label: '📦 Экспорт машины целиком…', fn: () => exportVmDialog(v), dis: run },
+    { icon: 'camera', label: 'Снимки…', fn: () => snapshotsDialog(v) },
+    { icon: 'rename', label: 'Переименовать…', fn: () => renameDialog(v) },
+    p ? { icon: 'edit', label: 'Открыть профиль в редакторе', fn: () => rpc('openEditor', { hash: '#profile=' + encodeURIComponent(p.id) }) } : null,
+    { icon: 'folder', label: 'Папка машины', fn: () => rpc('openFolder', { what: 'vm', id: v.id }) },
+    { icon: 'log', label: 'Журнал QEMU', fn: () => logViewer(v.id) },
+    { icon: 'box', label: 'Экспорт машины целиком…', fn: () => exportVmDialog(v), dis: run },
     '-',
-    { label: '🗑 Удалить…', fn: () => deleteDialog(v), dis: run },
+    { icon: 'trash', danger: true, label: 'Удалить…', fn: () => deleteDialog(v), dis: run },
   ], anchor);
 }
 
@@ -283,13 +277,13 @@ function newVmDialog(preselect) {
     const p = profById(sel.value); info.innerHTML = '';
     const used = vmsOf().filter(v => v.profileId === p.id);
     const errs = validateAll(ws).filter(i => i.scope === 'profile' && i.id === p.id && i.level === 'error');
-    info.append(
+    info.append(...[
       h('div', null, `${getP(ws, p, 'cores') * getP(ws, p, 'threads')} vCPU · ${gb(+getP(ws, p, 'memory'))} RAM · ${getP(ws, p, 'cpuModel') || 'CPU по умолчанию'}`),
       h('div', null, `Имя ПК ${getP(ws, p, 'hostname')} · пользователь ${getP(ws, p, 'user')} · IP ${getP(ws, p, 'ip')} · выход ${getP(ws, p, 'outbound') || '—'}`),
-      getP(ws, p, 'cores') * getP(ws, p, 'threads') > st.hostCpus ? h('div', { class: 'warn' }, `⚠ vCPU больше, чем логических процессоров у этого ПК (${st.hostCpus}) — при запуске будет уменьшено до ${st.hostCpus}`) : null,
-      +getP(ws, p, 'memory') > st.hostRamMb * 0.8 ? h('div', { class: 'warn' }, `⚠ RAM почти как у всего ПК (${gb(st.hostRamMb)}) — уменьшите в профиле`) : null,
-      used.length ? h('div', { class: 'warn' }, `⚠ Из этого профиля уже создана машина «${used[0].name}». У второй будут те же MAC, IP и серийные номера — лучше «Копия профиля с новыми ID».`) : null,
-      errs.length ? h('div', { class: 'err' }, '✖ В профиле есть ошибки: ' + errs.map(e => e.label + ' — ' + e.msg).join('; ')) : null);
+      getP(ws, p, 'cores') * getP(ws, p, 'threads') > st.hostCpus ? h('div', { class: 'warn' }, `vCPU больше, чем логических процессоров у этого ПК (${st.hostCpus}) — при запуске будет уменьшено до ${st.hostCpus}`) : null,
+      +getP(ws, p, 'memory') > st.hostRamMb * 0.8 ? h('div', { class: 'warn' }, `RAM почти как у всего ПК (${gb(st.hostRamMb)}) — уменьшите в профиле`) : null,
+      used.length ? h('div', { class: 'warn' }, `Из этого профиля уже создана машина «${used[0].name}». У второй будут те же MAC, IP и серийные номера — лучше «Копия профиля с новыми ID».`) : null,
+      errs.length ? h('div', { class: 'err' }, 'В профиле есть ошибки: ' + errs.map(e => e.label + ' — ' + e.msg).join('; ')) : null].filter(Boolean));
     folder.refresh();
   };
   const vmNeed = () => {
@@ -373,7 +367,7 @@ function newTemplateDialog(redo) {
       isoState.textContent = `В ISO редакций: ${r.editions.length} · язык ${r.language || 'не указан'} · ${fmtBytes(r.size)}`;
     } catch (e) {
       if (my !== seq) return;
-      isoState.className = 'err'; isoState.textContent = '✖ ' + e.message + ' — укажите редакцию вручную.';
+      isoState.className = 'err'; isoState.textContent = '' + e.message + ' — укажите редакцию вручную.';
       ed.style.display = 'none'; edText.style.display = '';
     }
     sumUpd();
@@ -441,7 +435,7 @@ function exportVmDialog(v) {
   const saved = h('input', { type: 'checkbox' }), risk = h('input', { type: 'checkbox' });
   const keyBox = h('div', { class: 'keybox' },
     h('div', { class: 'frow' }, key,
-      h('button', { type: 'button', class: 'small', onclick: async () => { key.value = await rpc('newKey'); } }, '🎲'),
+      h('button', { type: 'button', class: 'small', onclick: async () => { key.value = await rpc('newKey'); } }, ico('shuffle')),
       h('button', { type: 'button', class: 'small', onclick: async () => { try { await navigator.clipboard.writeText(key.value); toast('Ключ скопирован'); } catch (e) { toast('Не удалось скопировать', true); } } }, 'Копировать')),
     h('small', { class: 'faint' }, 'Можно ввести свой (не короче 8 символов). Файл шифруется AES-256-GCM; без ключа его не открыть, и восстановить ключ невозможно.'),
     h('label', { class: 'chk' }, saved, 'Я сохранил ключ в надёжном месте'));
@@ -567,173 +561,241 @@ function settingsDialog() {
     h('h4', null, 'Файлы и выход'),
     L('Перетаскивание файлов', f.uploadMethod), L('Папка в ВМ (для агента)', f.guestFolder),
     L('При закрытии программы с работающими машинами', f.onClose),
-    L('UDP-порт коммутатора сети', f.hubPort), L('TCP-порт общей папки (WebDAV)', f.davPort)),
+    L('UDP-порт коммутатора сети', f.hubPort), L('TCP-порт общей папки (WebDAV)', f.davPort),
+    h('h4', null, 'Журнал'),
+    h('div', { class: 'span2 frow' }, h('button', { type: 'button', onclick: () => logViewer() }, 'Открыть журнал'), h('button', { type: 'button', onclick: async () => { try { const x = await rpc('logExport'); if (x) toast('Сохранено: ' + x); } catch (e) { toast(e.message, true); } } }, 'Выгрузить архив…'))),
     [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'primary', fn: async () => {
       const args = {}; for (const [k, el] of Object.entries(f)) args[k] = el.value;
-      st = await rpc('saveSettings', args); render(); renderTop(); toast('Настройки сохранены');
+      st = await rpc('saveSettings', args); render(); toast('Настройки сохранены');
     } }], { wide: true });
 }
 
+/* ============================================================ журнал */
+async function logViewer(source = 'app') {
+  let list = [{ id: 'app', name: 'Программа' }, { id: 'gateway', name: 'VPN-шлюз' }];
+  try { list = await rpc('logSources'); } catch (e) { /* только основные */ }
+  const src = h('select', { title: 'Источник', onchange: () => load(true) }, list.map(s => h('option', { value: s.id, selected: s.id === source }, s.name)));
+  const q = h('input', { type: 'text', placeholder: 'Поиск', oninput: () => draw() });
+  const only = h('input', { type: 'checkbox', onchange: () => draw() });
+  const pre = h('pre', { class: 'log', tabindex: 0 });
+  let text = '';
+  const level = l => /\bERROR\b|error:|ошибк|Failed|FATAL|panic/i.test(l) ? 'l-err' : /\bWARN|warning/i.test(l) ? 'l-warn' : '';
+  const draw = toEnd => {
+    const stick = toEnd || pre.scrollTop + pre.clientHeight > pre.scrollHeight - 30, top = pre.scrollTop, f = q.value.trim().toLowerCase();
+    const lines = text.split('\n').filter(l => l && (!f || l.toLowerCase().includes(f)) && (!only.checked || level(l)));
+    pre.replaceChildren(...lines.slice(-4000).map(l => h('div', { class: level(l) }, l)));
+    if (!lines.length) pre.textContent = text ? 'Ничего не найдено' : 'Журнал пуст';
+    pre.scrollTop = stick ? pre.scrollHeight : top;
+  };
+  const load = async toEnd => {
+    let t; try { t = await rpc('logText', { id: src.value }); } catch (e) { t = e.message; }
+    if (toEnd || t !== text) { text = t; draw(toEnd); }
+  };
+  modal('Журнал', h('div', { class: 'form' },
+    h('div', { class: 'logbar' }, src, q, h('label', { class: 'chk' }, only, 'Только ошибки')), pre,
+    h('div', { class: 'faint', style: 'font-size:12.5px' }, 'В архив попадут журналы программы, машин и шлюза. Ключи VPN, пароли, серийные номера и адреса серверов вырезаются.')),
+  [{ label: 'Папка', fn: () => { rpc('openFolder', { what: 'logs' }); return false; } },
+    { label: 'Скопировать', fn: async () => { await navigator.clipboard.writeText(pre.innerText); toast('Скопировано'); return false; } },
+    { label: 'Закрыть' },
+    { label: 'Выгрузить…', cls: 'primary', fn: async () => { const f = await rpc('logExport'); if (f) toast('Сохранено: ' + f); return false; } }], { wide: true });
+  await load(true);
+  const timer = setInterval(() => { if (!pre.isConnected) clearInterval(timer); else load(); }, 2500);
+}
+
 /* ============================================================ отрисовка */
+const TABS = [['vms', 'Машины'], ['tpls', 'Образы'], ['profiles', 'Профили'], ['gateway', 'Шлюз']];
+let tab = sessionStorage.getItem('vmf.tab') || 'vms';
+if (!TABS.some(t => t[0] === tab)) tab = 'vms';
+
+function setTab(t) {
+  if (t === tab) return;
+  tab = t; sessionStorage.setItem('vmf.tab', t);
+  render();
+  const m = $('#main'); m.scrollTop = 0;
+  for (const el of [...m.children, ...$('#foot').children]) el.classList.add('fade');
+}
+
 function currentAccel() {
   if (lastAccel) return lastAccel;
   const x = lib && lib.items.find(i => i.accel);
   return (x && x.accel) || (lib && lib.gateway && lib.gateway.accel) || '';
 }
 
-function renderTop() {
-  const el = $('#server'); el.innerHTML = '';
-  if (!st) return;
-  if (!st.qemu) { el.append(h('span', { class: 'dot err' }), 'QEMU не найден'); return; }
-  const a = currentAccel();
-  el.append(h('span', { class: 'dot' + (a === 'whpx' ? ' running' : a ? ' paused' : '') }), 'QEMU' + (a ? ' · ' + (a === 'whpx' ? 'ускорение WHPX' : 'без ускорения') : ''));
-  el.title = st.qemu;
-}
-
-function jobBar() {
-  const list = Object.entries(jobs);
-  if (!list.length) return null;
-  return h('div', { class: 'jobs' }, list.map(([, j]) => h('div', { class: 'job' },
-    h('span', null, j.title), h('progress', { max: j.total > 0 ? j.total : 1, value: j.total > 0 ? j.done : 0 }),
-    h('span', { class: 'faint' }, j.total > 0 ? `${fmtBytes(j.done)} из ${fmtBytes(j.total)}` : fmtBytes(j.done || 0)))));
-}
-
+const btn = (label, fn, cls, icon, extra) => h('button', Object.assign({ type: 'button', class: cls || '', onclick: fn }, extra), icon ? ico(icon) : null, label);
+const more = fn => h('button', { type: 'button', class: 'ghost more', title: 'Действия', onclick: e => fn(e.currentTarget) }, ico('more'));
+const editor = hash => rpc('openEditor', { hash });
 const enableWhpx = () => act(() => rpc('enableWhpx'), 'Подтвердите запрос Windows, затем перезагрузите ПК');
+const spin = on => on ? h('span', { class: 'spin' }) : null;
 
-function banners(main) {
-  if (!st.qemu) {
-    main.append(h('div', { class: 'card welcome' },
-      h('h1', null, 'Нужен QEMU для Windows'),
-      h('p', null, 'VMForge запускает виртуальные машины на движке QEMU с аппаратным ускорением Windows (WHPX). QEMU бесплатный и ставится один раз обычным установщиком.'),
-      h('ol', { class: 'steps', style: 'text-align:left;max-width:640px;margin:0 auto 16px' },
-        h('li', null, 'Запустите установщик VMForge ещё раз и отметьте «Установить QEMU» — или скачайте установщик QEMU с qemu.weilnetz.de и поставьте в папку по умолчанию.'),
-        h('li', null, 'Включите компонент Windows «Платформа низкоуровневой оболочки Windows» (Windows Hypervisor Platform) и перезагрузите ПК — без него машины работают очень медленно.'),
-        h('li', null, 'Вернитесь сюда и нажмите «Проверить снова».')),
-      h('div', { style: 'display:flex;gap:8px;justify-content:center;flex-wrap:wrap' },
-        h('button', { class: 'primary big', type: 'button', onclick: () => rpc('openExternal', { url: 'https://qemu.weilnetz.de/w64/' }) }, '⬇ Страница загрузки QEMU'),
-        h('button', { class: 'big', type: 'button', onclick: enableWhpx }, 'Включить WHPX…'),
-        h('button', { class: 'big', type: 'button', onclick: async () => { st = await rpc('state'); render(); renderTop(); } }, '⟳ Проверить снова'),
-        h('button', { class: 'big', type: 'button', onclick: settingsDialog }, 'Указать папку…'))));
-    return false;
-  }
-  if (currentAccel() === 'tcg' && st.settings.accel !== 'tcg') main.append(h('div', { class: 'banner warn' },
-    h('b', null, 'Аппаратное ускорение не работает — машины очень медленные. '),
-    'Включите компонент «Платформа низкоуровневой оболочки Windows» и перезагрузите ПК; в BIOS должна быть включена виртуализация (VT-x / AMD-V). ',
-    h('a', { onclick: enableWhpx }, 'Включить WHPX…')));
-  return true;
+function renderTop() {
+  $('#tabs').replaceChildren(...TABS.map(([k, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(k === tab), class: k === tab ? 'on' : '', onclick: () => setTab(k) }, l)));
+  document.body.dataset.mode = tab;
 }
+
+function renderNotes() {
+  const box = $('#notes'); box.innerHTML = '';
+  const list = Object.values(jobs);
+  if (list.length) box.append(h('div', { class: 'jobs' }, list.map(j => h('div', { class: 'job' },
+    h('span', null, j.title), h('progress', { max: j.total > 0 ? j.total : 1, value: j.total > 0 ? j.done : 0 }),
+    h('span', { class: 'faint' }, j.total > 0 ? `${fmtBytes(j.done)} из ${fmtBytes(j.total)}` : fmtBytes(j.done || 0))))));
+  if (st.qemu && currentAccel() === 'tcg' && st.settings.accel !== 'tcg') box.append(h('div', { class: 'banner warn' },
+    'Аппаратное ускорение не работает, машины будут очень медленными. ', h('a', { onclick: enableWhpx }, 'Включить WHPX'), ' и перезагрузите ПК; в BIOS нужна виртуализация (VT-x / AMD-V).'));
+}
+
+/** Нижняя панель: слева итог, справа действия. Главная кнопка на экране одна. */
+function foot(title, note, ...acts) {
+  $('#foot').replaceChildren(h('div', { class: 'sum' }, h('b', null, title), note ? h('small', null, note) : null), h('div', { class: 'acts' }, acts));
+}
+const empty = (title, text, ...btns) => h('div', { class: 'empty' }, h('b', null, title), text ? h('p', null, text) : null, btns.length ? h('div', { class: 'frow' }, btns) : null);
 
 function render() {
-  const main = $('#main');
-  const scroll = main.scrollTop;
-  main.innerHTML = '';
   if (!st) return;
-  const jb = jobBar(); if (jb) main.append(jb);
-  if (!banners(main)) { main.append(profileSection()); return; }
-
-  const vms = vmsOf(), tpls = tplsOf();
-
-  // ---- первый запуск: шаги
-  if (lib && !vms.length) {
-    const hasTpl = tpls.some(t => t.state === 'ready'), hasProfile = !!(ws && ws.profiles.length), hasVpn = !!(ws && ws.vpn.outbounds.length);
-    const step = (done, title, text, btn) => h('div', { class: 'step' + (done ? ' done' : '') }, h('div', { class: 'num' }, done ? '✓' : ''), h('div', null, h('b', null, title), h('div', { class: 'muted' }, text)), btn);
-    main.append(h('div', { class: 'card' },
-      h('h2', null, 'Как начать'),
-      h('div', { class: 'steps2' },
-        step(hasVpn, '1. VLESS-сервер', 'Вставьте ссылку vless:// — через него машины выходят в интернет. Другого выхода у них нет.', h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#page=vpn' }) }, 'Открыть')),
-        step(hasProfile, '2. Профиль', 'Железо (CPU, SMBIOS, диск, MAC), Windows (имя ПК, пользователь, регион) и VPN-выход.', h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#new' }) }, '+ Профиль')),
-        step(hasTpl, '3. Образ Windows', 'Один раз: автоматическая установка из ISO, 20–60 минут.', h('button', { type: 'button', class: 'small', onclick: newTemplateDialog }, '+ Образ')),
-        step(false, '4. Машина', 'Из профиля и образа за секунды. Окно программы становится её экраном.', h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog() }, '+ Машина')))));
+  renderTop(); renderNotes();
+  const main = $('#main'), scroll = main.scrollTop;
+  main.innerHTML = '';
+  if (!st.qemu && tab !== 'profiles') {
+    main.append(empty('Нужен QEMU', 'Запустите установщик VMForge ещё раз и отметьте «Установить QEMU» или поставьте QEMU для Windows сами. Также нужен компонент Windows Hypervisor Platform.',
+      btn('Страница загрузки', () => rpc('openExternal', { url: 'https://qemu.weilnetz.de/w64/' })), btn('Включить WHPX…', enableWhpx), btn('Указать папку…', settingsDialog)));
+    foot('QEMU не найден', null, btn('Проверить снова', async () => { st = await rpc('state'); render(); }, 'primary big'));
+    return;
   }
-
-  // ---- последняя запущенная
-  const last = st.last && byId(st.last);
-  if (last && last.kind === 'vm') {
-    const run = last.status !== 'stopped', b = busy.has(last.id);
-    main.append(h('div', { class: 'card hero' },
-      h('div', null,
-        h('div', { class: 'lbl' }, 'Последняя запущенная система'),
-        h('div', { class: 'name' }, h('span', { class: 'dot ' + last.status }), last.name),
-        h('div', { class: 'meta' },
-          h('span', null, last.preset || ''), h('span', null, `${last.hostname || ''} · ${last.ip || ''}`),
-          h('span', null, stText(last.status)),
-          st.lastWhen ? h('span', { class: 'faint' }, 'открывали ' + new Date(st.lastWhen).toLocaleString('ru-RU')) : null)),
-      h('div', { class: 'acts' },
-        b ? h('span', { class: 'spin' }) : null,
-        h('button', { class: 'primary big', type: 'button', disabled: b, onclick: () => startVm(last, true) }, run ? '🖥 Открыть экран' : '▶ Запустить'),
-        h('button', { class: 'ghost', type: 'button', title: 'Действия', onclick: e => vmMenu(last, e.currentTarget) }, '⋯'))));
-  }
-
-  // ---- машины
-  const search = h('input', { type: 'text', placeholder: 'Поиск по имени, IP, профилю…', value: filter, oninput: e => { filter = e.target.value; renderList(); } });
-  main.append(h('div', { class: 'sechead' },
-    h('h2', null, 'Виртуальные машины'), vms.length > 4 ? search : null,
-    h('button', { type: 'button', class: 'small', title: 'Машина или образ из файла .vmfpack — со всеми данными', onclick: importVmDialog }, '📦 Импорт машины…'),
-    h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog() }, '+ Новая машина')));
-  const listBox = h('div', { class: 'list' });
-  main.append(listBox);
-  function renderList() {
-    listBox.innerHTML = '';
-    if (!lib) return listBox.append(h('div', { class: 'empty' }, h('span', { class: 'spin' }), ' Загрузка…'));
-    const q = filter.trim().toLowerCase();
-    const list = vms.filter(v => !q || `${v.name} ${v.ip} ${v.preset} ${v.hostname} ${v.outbound}`.toLowerCase().includes(q))
-      .sort((a, b) => (a.status === 'stopped' ? 1 : 0) - (b.status === 'stopped' ? 1 : 0) || a.name.localeCompare(b.name));
-    if (!list.length) listBox.append(h('div', { class: 'empty' }, vms.length ? 'Ничего не найдено' : 'Машин пока нет. Нажмите «+ Новая машина».'));
-    for (const v of list) {
-      const run = v.status !== 'stopped', b = busy.has(v.id);
-      listBox.append(h('div', { class: 'row vmrow' + (st.last === v.id ? ' last' : ''), ondblclick: () => startVm(v, true) },
-        h('span', { class: 'dot ' + v.status }),
-        h('div', { class: 'nm' }, v.name, h('small', null, `${v.hostname || ''} · ${v.preset || ''}`)),
-        h('div', { class: 'info' },
-          h('span', null, v.ip),
-          v.outbound ? h('span', { class: 'badge acc', title: 'VPN-выход' }, v.outbound) : null,
-          h('span', { class: 'faint' }, `${v.vcpu} vCPU · ${gb(v.memory)}`),
-          v.share ? h('span', { class: 'faint', title: 'Общая папка' }, `📁 ${v.shareLetter}:`) : null,
-          run && (v.netRx || v.netTx) ? h('span', { class: 'faint', title: 'Сетевых кадров через коммутатор: от машины / к машине' }, `⇅ ${v.netRx}/${v.netTx}`) : null,
-          v.pending ? h('span', { class: 'badge', title: 'При первом запуске Windows применит настройки профиля' }, 'первый запуск') : null),
-        h('div', { class: 'st' }, stText(v.status), v.accel === 'tcg' ? h('div', { class: 'warn' }, 'без ускорения') : null),
-        h('div', { class: 'acts' },
-          b ? h('span', { class: 'spin' }) : null,
-          h('button', { type: 'button', class: run ? '' : 'primary', disabled: b, onclick: () => startVm(v, true) }, run ? '🖥 Открыть' : '▶ Запустить'),
-          h('button', { type: 'button', class: 'ghost', title: 'Действия', onclick: e => vmMenu(v, e.currentTarget) }, '⋯'))));
-    }
-  }
-  renderList();
-
-  main.append(gatewaySection());
-  main.append(templateSection());
-  main.append(profileSection());
+  if (!lib) { main.append(h('div', { class: 'empty' }, spin(true))); foot('Загрузка…'); return; }
+  ({ vms: vmsPage, tpls: tplsPage, profiles: profilesPage, gateway: gatewayPage })[tab](main);
   main.scrollTop = scroll;
 }
 
-function gatewaySection() {
-  const g = (lib && lib.gateway) || {};
-  const n = ws ? ws.vpn.outbounds.length : 0;
+/* ---------- машины ---------- */
+function vmsPage(main) {
+  const vms = vmsOf();
+  const imp = btn('Импорт…', importVmDialog, 'big', null, { title: 'Машина или образ из файла .vmfpack — со всеми данными' });
+  if (!vms.length) return startSteps(main, imp);
+
   const box = h('div');
-  const stateText = !g.running ? 'выключен' : g.state === 'ready' ? 'работает' : g.state === 'error' ? 'ошибка' : 'загружается…';
-  box.append(h('div', { class: 'sechead' }, h('h2', null, 'VPN-шлюз и сеть'),
-    h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#page=vpn' }) }, 'Серверы VLESS…'),
-    h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#page=host' }) }, 'Сеть и папка…')));
-  box.append(h('div', { class: 'list' }, h('div', { class: 'row gwrow' },
-    h('span', { class: 'dot ' + (g.running ? (g.state === 'ready' ? 'running' : g.state === 'error' ? 'err' : 'paused') : 'stopped') }),
-    h('div', { class: 'nm' }, 'vmforge-gw', h('small', null, `Debian + xray · ${ws ? getH(ws, 'gwIp') : ''}`)),
+  if (vms.length > 6) main.append(h('div', { class: 'search' }, h('input', { type: 'text', placeholder: 'Поиск', value: filter, oninput: e => { filter = e.target.value; rows(); } })));
+  main.append(box);
+  const rows = () => {
+    const q = filter.trim().toLowerCase();
+    const list = vms.filter(v => !q || `${v.name} ${v.ip} ${v.preset} ${v.hostname} ${v.outbound}`.toLowerCase().includes(q))
+      .sort((a, b) => (b.id === st.last) - (a.id === st.last) || (a.status === 'stopped') - (b.status === 'stopped') || a.name.localeCompare(b.name));
+    box.replaceChildren(...list.map(vmRow));
+    if (!list.length) box.append(h('div', { class: 'empty' }, 'Ничего не найдено'));
+  };
+  rows();
+
+  const run = vms.filter(v => v.status !== 'stopped').length;
+  const last = vms.find(v => v.id === st.last) || (vms.length === 1 ? vms[0] : null);
+  const a = currentAccel();
+  const note = [h('span', { class: 'dot' + (a === 'whpx' ? ' running' : a ? ' paused' : '') }), a === 'whpx' ? 'Ускорение WHPX работает' : a ? 'Без ускорения' : 'QEMU готов'];
+  const create = btn('Новая машина', () => newVmDialog(), last ? 'big' : 'big primary');
+  foot(`Машин: ${vms.length}` + (run ? ` · работает: ${run}` : ''), note, imp, create,
+    last ? btn(last.status !== 'stopped' ? `Открыть «${last.name}»` : `Запустить «${last.name}»`, () => startVm(last, true), 'primary big', null, { disabled: busy.has(last.id), title: st.lastWhen ? 'Последняя запущенная · ' + new Date(st.lastWhen).toLocaleString('ru-RU') : null }) : null);
+}
+
+function vmRow(v) {
+  const run = v.status !== 'stopped', b = busy.has(v.id);
+  return h('div', { class: 'row vmrow' + (st.last === v.id ? ' last' : ''), ondblclick: () => startVm(v, true) },
+    h('span', { class: 'dot ' + v.status }),
+    h('div', { class: 'nm' }, v.name, h('small', null, v.preset || v.hostname || '')),
     h('div', { class: 'info' },
-      n ? h('span', null, `VLESS-серверов: ${n}`) : h('span', { class: 'err' }, 'нет VLESS-серверов'),
-      g.running && g.message ? h('span', { class: g.state === 'error' ? 'err' : 'faint' }, g.message) : null,
-      !g.running ? h('span', { class: 'faint' }, 'запустится сам вместе с первой машиной') : null),
-    h('div', { class: 'st' }, stateText),
-    h('div', { class: 'acts' },
-      busy.has('gw') ? h('span', { class: 'spin' }) : null,
-      g.running
-        ? h('button', { type: 'button', class: 'small', onclick: () => gwDo('gwStart', 'Настройки шлюза применены') }, '⟳ Применить настройки')
-        : h('button', { type: 'button', class: 'small', disabled: !n, onclick: () => gwDo('gwStart', 'Шлюз запускается') }, '▶ Запустить'),
-      h('button', { type: 'button', class: 'ghost', onclick: e => menu([
-        { label: '📄 Консоль шлюза', fn: () => logDialog('gateway') },
-        { label: '■ Остановить', fn: () => gwDo('gwStop', 'Шлюз остановлен'), dis: !g.running },
-        { label: '📁 Общая папка', fn: () => rpc('openFolder', { what: 'share' }) },
-        { label: '♻ Пересоздать шлюз…', fn: () => modal('Пересоздать шлюз?', h('p', { class: 'muted', style: 'margin:0' }, 'Диск шлюза будет удалён и создан заново при следующем запуске (xray скачается снова). Нужно, если шлюз сломался.'), [{ label: 'Отмена' }, { label: 'Пересоздать', cls: 'danger', fn: () => gwDo('gwReset', 'Шлюз сброшен') }]) },
-      ], e.currentTarget) }, '⋯')))));
-  return box;
+      h('span', null, v.ip), h('span', null, `${v.vcpu} vCPU · ${gb(v.memory)}`),
+      v.outbound ? h('span', { class: 'badge acc', title: 'VPN-выход' }, v.outbound) : null,
+      v.pending ? h('span', { class: 'badge', title: 'При первом запуске Windows применит настройки профиля' }, 'первый запуск') : null),
+    h('div', { class: 'st' }, stText(v.status), v.accel === 'tcg' ? h('div', { class: 'warn' }, 'без ускорения') : null),
+    h('div', { class: 'acts' }, spin(b), btn(run ? 'Открыть' : 'Запустить', () => startVm(v, true), '', null, { disabled: b }), more(el => vmMenu(v, el))));
+}
+
+function startSteps(main, imp) {
+  const steps = [
+    [!!(ws && ws.vpn.outbounds.length), 'VLESS-сервер', 'Через него машины выходят в интернет, другого выхода у них нет.', 'Добавить сервер', () => editor('#page=vpn')],
+    [!!(ws && ws.profiles.length), 'Профиль', 'Железо, Windows и VPN-выход будущей машины.', 'Создать профиль', () => editor('#new')],
+    [tplsOf().some(t => t.state === 'ready'), 'Образ Windows', 'Один раз ставится сам из ISO, 20–60 минут.', 'Подготовить образ', () => { setTab('tpls'); if (!tplsOf().length) newTemplateDialog(); }],
+    [false, 'Машина', 'Создаётся из профиля и образа за секунды.', 'Новая машина', () => newVmDialog()],
+  ];
+  const next = steps.findIndex(s => !s[0]);
+  main.append(...steps.map(([done, title, text, label, fn], i) => h('div', { class: 'row steprow' + (i === next ? ' last' : '') },
+    h('div', { class: 'num' + (done ? ' done' : '') }, done ? ico('check') : String(i + 1)),
+    h('div', { class: 'nm' }, title, h('small', null, text)),
+    done ? btn('Изменить', fn, 'ghost small') : null)));
+  foot('Машин пока нет', `Шаг ${next + 1} из 4`, imp, btn(steps[next][3], steps[next][4], 'primary big'));
+}
+
+/* ---------- образы ---------- */
+function tplsPage(main) {
+  const tpls = tplsOf();
+  if (!tpls.length) main.append(empty('Образов пока нет', 'Нужен один: Windows ставится в него сама, а все машины создаются из него за секунды.'));
+  for (const t of tpls) {
+    const run = t.status !== 'stopped', b = busy.has(t.id), users = vmsOf().filter(v => v.template === t.id).length;
+    const badge = t.state === 'ready' ? ['ok', 'готов'] : run ? ['acc', 'установка…'] : t.state === 'new' ? ['', 'не установлен'] : ['warn', 'прервана'];
+    main.append(h('div', { class: 'row vmrow' },
+      h('span', { class: 'dot ' + t.status }),
+      h('div', { class: 'nm' }, t.name, h('small', null, t.edition || '')),
+      h('div', { class: 'info' }, h('span', { title: t.diskPath || '' }, `диск ${fmtBytes(t.diskBytes)}`), users ? h('span', null, `машин: ${users}`) : null, t.accel === 'tcg' ? h('span', { class: 'warn' }, 'без ускорения') : null),
+      h('div', { class: 'st' }, h('span', { class: 'badge ' + badge[0] }, badge[1])),
+      h('div', { class: 'acts' }, spin(b),
+        t.state === 'ready' ? btn('Новая машина', () => newVmDialog()) : btn(run ? 'Смотреть' : t.state === 'new' ? 'Установить' : 'Продолжить', () => startVm(t, true), '', null, { disabled: b }),
+        more(el => menu([
+          { icon: 'stop', label: 'Выключить принудительно', fn: () => vmAction(t, 'poweroff', 'выключен'), dis: !run },
+          { icon: 'log', label: 'Журнал', fn: () => logViewer(t.id) },
+          { icon: 'folder', label: 'Папка образа', fn: () => rpc('openFolder', { what: 'vm', id: t.id }) },
+          t.state === 'ready' ? { icon: 'box', label: 'Экспорт образа целиком…', fn: () => exportVmDialog(t), dis: run } : { icon: 'refresh', label: 'Переустановить с другими параметрами…', fn: () => newTemplateDialog(t), dis: run },
+          { icon: 'rename', label: 'Переименовать…', fn: () => renameDialog(t) },
+          '-',
+          { icon: 'trash', label: 'Удалить…', fn: () => deleteDialog(t), dis: run || users > 0, danger: true },
+        ], el)))));
+  }
+  const size = tpls.reduce((s, t) => s + (t.diskBytes || 0), 0);
+  foot(tpls.length ? `Образов: ${tpls.length} · ${fmtBytes(size)}` : 'Образ Windows', 'Установка идёт сама, нажимать ничего не нужно',
+    btn('Параметры…', () => editor('#page=tpl'), 'big'), btn('Подготовить образ', () => newTemplateDialog(), 'primary big'));
+}
+
+/* ---------- профили ---------- */
+function profilesPage(main) {
+  const list = ws ? ws.profiles : [];
+  if (!list.length) main.append(empty('Профилей пока нет', 'Профиль задаёт железо, Windows и сеть машины. Создайте новый или перетащите сюда файл .json.'));
+  for (const p of list) {
+    const used = vmsOf().filter(v => v.profileId === p.id).length;
+    main.append(h('div', { class: 'row prow', ondblclick: () => editor('#profile=' + encodeURIComponent(p.id)) },
+      h('div', { class: 'nm' }, getP(ws, p, 'name'), h('small', null, `${getP(ws, p, 'hostname')} · ${getP(ws, p, 'ip')}`)),
+      h('div', { class: 'info' }, h('span', null, presetOf(getP(ws, p, 'preset')).label), h('span', null, `${getP(ws, p, 'cores') * getP(ws, p, 'threads')} vCPU · ${gb(+getP(ws, p, 'memory'))}`),
+        getP(ws, p, 'outbound') ? h('span', { class: 'badge acc' }, getP(ws, p, 'outbound')) : null),
+      h('div', { class: 'st' }, used ? `машин: ${used}` : ''),
+      h('div', { class: 'acts' }, btn('Изменить', () => editor('#profile=' + encodeURIComponent(p.id))),
+        more(el => menu([
+          { icon: 'add', label: 'Создать машину…', fn: () => newVmDialog(p) },
+          { icon: 'download', label: 'Экспорт…', fn: () => exportProfile(p) },
+        ], el)))));
+  }
+  foot(`Профилей: ${list.length}`, 'Железо, Windows и VPN-выход машины', btn('Импорт…', () => $('#file').click(), 'big'), btn('Новый профиль', () => editor('#new'), 'primary big'));
+}
+
+/* ---------- шлюз ---------- */
+function gatewayPage(main) {
+  const g = lib.gateway || {}, obs = ws ? ws.vpn.outbounds : [], n = obs.length;
+  const text = !g.running ? 'выключен' : g.state === 'ready' ? 'работает' : g.state === 'error' ? 'ошибка' : 'загружается…';
+  main.append(h('div', { class: 'row gwrow last' },
+    h('span', { class: 'dot ' + (g.running ? (g.state === 'ready' ? 'running' : g.state === 'error' ? 'err' : 'paused') : 'stopped') }),
+    h('div', { class: 'nm' }, 'VPN-шлюз', h('small', null, ws ? getH(ws, 'gwIp') : '')),
+    h('div', { class: 'info' }, g.running ? (g.state === 'booting' ? g.message : g.state === 'ready' ? 'Трафик машин идёт только через VLESS' : 'Машины остались без интернета') : 'Запустится сам вместе с первой машиной'),
+    h('div', { class: 'st' }, text),
+    h('div', { class: 'acts' }, spin(busy.has('gw')), more(el => menu([
+      { icon: 'log', label: 'Журнал шлюза', fn: () => logViewer('gateway') },
+      { icon: 'folder', label: 'Общая папка', fn: () => rpc('openFolder', { what: 'share' }) },
+      { icon: 'stop', label: 'Остановить', fn: () => gwDo('gwStop', 'Шлюз остановлен'), dis: !g.running },
+      '-',
+      { icon: 'refresh', label: 'Пересоздать шлюз…', danger: true, fn: () => modal('Пересоздать шлюз?', h('p', { class: 'muted', style: 'margin:0' }, 'Диск шлюза будет удалён и создан заново при следующем запуске, xray скачается снова.'), [{ label: 'Отмена' }, { label: 'Пересоздать', cls: 'danger', fn: () => gwDo('gwReset', 'Шлюз сброшен') }]) },
+    ], el)))));
+  if (g.running && g.state === 'error') main.append(h('div', { class: 'banner err gwmsg err' }, g.message));
+  for (const o of obs) {
+    const t = obTag(ws, o), used = ws.profiles.filter(p => getP(ws, p, 'outbound') === t).length;
+    main.append(h('div', { class: 'row gwrow' }, h('span'), h('div', { class: 'nm' }, t, h('small', null, `${obGet(ws, o, 'address') || '?'}:${obGet(ws, o, 'port')}`)),
+      h('div', { class: 'info' }, h('span', null, `${obGet(ws, o, 'security')} · ${obGet(ws, o, 'network')}`)), h('div', { class: 'st' }, used ? `профилей: ${used}` : ''),
+      h('div', { class: 'acts' }, btn('Изменить', () => editor('#page=vpn')))));
+  }
+  if (!n) main.append(empty('Нет VLESS-серверов', 'Вставьте ссылку vless://, иначе машины останутся без интернета.'));
+  foot(`VLESS-серверов: ${n}`, 'Прямого выхода в интернет у машин нет', btn('Сеть и папка…', () => editor('#page=host'), 'big'),
+    n ? btn('Серверы…', () => editor('#page=vpn'), 'big') : null,
+    n ? btn(g.running ? 'Применить настройки' : 'Запустить шлюз', () => gwDo('gwStart', g.running ? 'Настройки шлюза применены' : 'Шлюз запускается'), 'primary big', null, { disabled: busy.has('gw') })
+      : btn('Добавить сервер', () => editor('#page=vpn'), 'primary big'));
 }
 
 async function gwDo(cmd, okText) {
@@ -743,74 +805,11 @@ async function gwDo(cmd, okText) {
   finally { busy.delete('gw'); refresh(); }
 }
 
-function templateSection() {
-  const tpls = tplsOf();
-  const box = h('div');
-  box.append(h('div', { class: 'sechead' }, h('h2', null, 'Образы Windows'),
-    h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#page=tpl' }) }, 'Параметры образа…'),
-    h('button', { type: 'button', class: 'small', onclick: newTemplateDialog }, '+ Подготовить образ')));
-  const list = h('div', { class: 'list' });
-  box.append(list);
-  if (!tpls.length) { list.append(h('div', { class: 'empty' }, 'Образов нет. Нужен один: из него создаются все машины.')); return box; }
-  for (const t of tpls) {
-    const run = t.status !== 'stopped', b = busy.has(t.id);
-    const users = vmsOf().filter(v => v.template === t.id).length;
-    const stt = t.state === 'ready' ? h('span', { class: 'badge ok' }, 'готов') : run ? h('span', { class: 'badge acc' }, 'установка…') : h('span', { class: 'badge' }, t.state === 'new' ? 'не установлен' : 'установка прервана');
-    list.append(h('div', { class: 'row vmrow' },
-      h('span', { class: 'dot ' + t.status }),
-      h('div', { class: 'nm' }, t.name, h('small', null, t.edition || '')),
-      h('div', { class: 'info' }, h('span', { class: 'faint', title: t.diskPath || '' }, `диск ${fmtBytes(t.diskBytes)}`), users ? h('span', { class: 'faint' }, `машин: ${users}`) : null, t.accel === 'tcg' ? h('span', { class: 'warn' }, 'без ускорения') : null),
-      h('div', { class: 'st' }, stt),
-      h('div', { class: 'acts' },
-        b ? h('span', { class: 'spin' }) : null,
-        t.state === 'ready' ? h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog() }, '+ Машина')
-          : h('button', { type: 'button', class: 'small', disabled: b, onclick: () => startVm(t, true) }, run ? '🖥 Смотреть' : t.state === 'new' ? '▶ Установить' : '▶ Продолжить'),
-        h('button', { type: 'button', class: 'ghost', onclick: e => menu([
-          { label: '■ Выключить принудительно', fn: () => vmAction(t, 'poweroff', 'выключен'), dis: !run },
-          { label: '📄 Журнал QEMU', fn: () => logDialog(t) },
-          { label: '📁 Папка образа', fn: () => rpc('openFolder', { what: 'vm', id: t.id }) },
-          t.state === 'ready' ? { label: '📦 Экспорт образа целиком…', fn: () => exportVmDialog(t), dis: run } : { label: '⚙ Переустановить с другими параметрами…', fn: () => newTemplateDialog(t), dis: run },
-          { label: '✎ Переименовать…', fn: () => renameDialog(t) },
-          '-',
-          { label: '🗑 Удалить…', fn: () => deleteDialog(t), dis: run || users > 0 },
-        ], e.currentTarget) }, '⋯'))));
-  }
-  return box;
-}
-
-function profileSection() {
-  const box = h('div');
-  box.append(h('div', { class: 'sechead' },
-    h('h2', null, 'Профили'),
-    h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#new' }) }, '+ Новый профиль'),
-    h('button', { type: 'button', class: 'small', onclick: () => $('#file').click() }, 'Импорт…')));
-  const list = h('div', { class: 'list' });
-  box.append(list);
-  if (!ws || !ws.profiles.length) {
-    list.append(h('div', { class: 'empty' }, 'Профилей пока нет. Создайте их в редакторе или перетащите сюда файл .json с профилями.'));
-    return box;
-  }
-  for (const p of ws.profiles) {
-    const used = vmsOf().filter(v => v.profileId === p.id);
-    list.append(h('div', { class: 'row prow' },
-      h('div', { class: 'nm' }, getP(ws, p, 'name'), h('small', null, `${getP(ws, p, 'hostname')} · ${getP(ws, p, 'ip')}`)),
-      h('div', { class: 'info' },
-        h('span', null, presetOf(getP(ws, p, 'preset')).label),
-        h('span', { class: 'faint' }, `${getP(ws, p, 'cores') * getP(ws, p, 'threads')} vCPU · ${gb(+getP(ws, p, 'memory'))} · ${getP(ws, p, 'user')}`),
-        getP(ws, p, 'outbound') ? h('span', { class: 'badge acc' }, getP(ws, p, 'outbound')) : null),
-      h('div', { class: 'st' }, used.length ? h('span', { class: 'badge ok' }, used.length === 1 ? 'есть машина' : `машин: ${used.length}`) : h('span', { class: 'faint' }, '—')),
-      h('div', { class: 'acts' },
-        h('button', { type: 'button', class: 'small primary', onclick: () => newVmDialog(p) }, '+ Машина'),
-        h('button', { type: 'button', class: 'small', onclick: () => rpc('openEditor', { hash: '#profile=' + encodeURIComponent(p.id) }) }, '✎ Изменить'),
-        h('button', { type: 'button', class: 'small', onclick: () => exportProfile(p) }, 'Экспорт'))));
-  }
-  return box;
-}
-
 /* ============================================================ запуск */
+$('#btn-settings').append(ico('settings')); $('#btn-log').append(ico('log')); $('#btn-refresh').append(ico('refresh'));
 $('#btn-settings').onclick = () => st && settingsDialog();
-$('#server').onclick = () => st && settingsDialog();
-$('#btn-editor').onclick = () => rpc('openEditor', {});
+$('#btn-log').onclick = () => logViewer();
+$('#btn-refresh').onclick = async () => { st = await rpc('state'); refresh(); };
 $('#file').onchange = e => { importFiles([...e.target.files]); e.target.value = ''; };
 
 let dragDepth = 0;
@@ -828,6 +827,7 @@ on('activated', () => { ws = loadWs(); refresh(); });
 on('library', () => refresh());
 on('vmStatus', () => refresh());
 on('gateway', () => refresh());
+on('installStall', d => { const v = byId(d.id); toast(`Установка «${v ? v.name : d.id}» не двигается уже ${d.minutes} мин. Подробности — в журнале.`, true); });
 on('toast', d => toast(d.text, d.error));
 on('job', d => {
   if (d.finished) { delete jobs[d.id]; if (d.error) toast(`${d.title}: ${d.error}`, true); rpc('state').then(s => { st = s; render(); }); }
@@ -838,7 +838,8 @@ on('job', d => {
 (async () => {
   if (!window.Bridge.available) { document.body.innerHTML = '<p style="padding:30px">Эта страница работает только внутри VMForge Desktop.</p>'; return; }
   st = await rpc('state');
-  renderTop();
   render();
   await refresh();
+  const m = location.hash.match(/^#log=(.+)$/);
+  if (m) { history.replaceState(null, '', location.pathname); logViewer(decodeURIComponent(m[1])); }
 })();

@@ -84,7 +84,7 @@ const VPN_FIELDS = [
   { k: 'blockQuic', l: 'Блокировать QUIC (UDP/443)', t: 'chk', d: true, h: 'Браузеры перейдут на TCP: через VLESS это стабильнее.' },
   { k: 'blockPrivate', l: 'Запретить доступ к частным сетям', t: 'chk', d: true, h: '10/8, 172.16/12, 192.168/16 и т. п. — чтобы гость не достучался до локальной сети на стороне VPN-сервера.' },
   { k: 'bootstrapDns', l: 'DNS шлюза (только для доменов серверов)', t: 'text', d: '1.1.1.1', h: 'Шлюзу нужен DNS, только если адрес сервера указан доменом. Лучше указывать IP — тогда шлюз не делает ни одного запроса мимо VPN.' },
-  { k: 'xrayVersion', l: 'Версия xray', t: 'text', d: 'latest', h: 'Например v25.10.15 или latest.' },
+  { k: 'xrayVersion', l: 'Версия xray', t: 'text', d: 'v26.12.22', h: 'Проверенная версия. latest — самая новая, но в ней могут убрать нужные настройки.' },
   { k: 'logLevel', l: 'Уровень логов', t: 'sel', d: 'warning', opts: [['debug', 'debug'], ['info', 'info'], ['warning', 'warning'], ['error', 'error'], ['none', 'none']] },
 ];
 
@@ -94,8 +94,10 @@ const OB_FIELDS = [
   { k: 'address', l: 'Адрес сервера', t: 'text', d: '', val: v => v ? null : 'Обязательно', h: 'Лучше IP: тогда шлюзу совсем не нужен DNS.' },
   { k: 'port', l: 'Порт', t: 'num', d: 443 },
   { k: 'uuid', l: 'UUID', t: 'pass', d: '', val: v => /^[0-9a-f-]{36}$/i.test(v) ? null : 'UUID вида xxxxxxxx-xxxx-…' },
+  { k: 'encryption', l: 'VLESS encryption', t: 'text', d: 'none', h: 'Обычно none. Длинная строка (mlkem768x25519plus…) — только если её выдал сервер.' },
   { k: 'network', l: 'Транспорт', t: 'sel', d: 'tcp', opts: [['tcp', 'tcp (raw)'], ['xhttp', 'xhttp'], ['ws', 'ws'], ['grpc', 'grpc'], ['httpupgrade', 'httpupgrade']] },
-  { k: 'security', l: 'Шифрование', t: 'sel', d: 'reality', opts: [['reality', 'reality'], ['tls', 'tls'], ['none', 'none']] },
+  { k: 'security', l: 'Шифрование', t: 'sel', d: 'reality', opts: [['reality', 'reality'], ['tls', 'tls'], ['none', 'none']],
+    val: (v, ctx) => v === 'none' && (ctx.O('encryption') || 'none') === 'none' && /^[\d.]+$/.test(ctx.O('address')) && !/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(ctx.O('address')) ? 'Xray не подключается к публичному адресу без шифрования: выберите reality или tls' : null },
   { k: 'flow', l: 'Flow', t: 'sel', d: ctx => (ctx.O('network') === 'tcp' && ctx.O('security') !== 'none') ? 'xtls-rprx-vision' : '', opts: [['xtls-rprx-vision', 'xtls-rprx-vision'], ['none', '(нет)']] },
   { k: 'sni', l: 'SNI (serverName)', t: 'text', d: '', show: ctx => ctx.O('security') !== 'none' },
   { k: 'fp', l: 'Fingerprint', t: 'sel', d: 'chrome', opts: [['chrome', 'chrome'], ['firefox', 'firefox'], ['safari', 'safari'], ['edge', 'edge'], ['randomized', 'randomized']], show: ctx => ctx.O('security') !== 'none' },
@@ -113,7 +115,7 @@ const OB_FIELDS = [
 const TPL_FIELDS = [
   { g: 'Золотой образ Windows (ставится один раз, полностью автоматически)' },
   { k: 'name', l: 'Имя', t: 'text', d: 'win-golden' },
-  { k: 'winIsoPath', path: true, l: 'ISO Windows', t: 'text', d: '', w: 2, val: v => v ? null : 'Выберите файл ISO Windows 10/11', h: 'Путь к ISO на этом ПК, например C:\\ISO\\Win11_24H2_Russian_x64.iso. Кнопка «Выбрать…» — в главном окне, в разделе «Шаблоны».' },
+  { k: 'winIsoPath', path: true, l: 'ISO Windows', t: 'text', d: '', w: 2, val: v => v ? null : 'Выберите файл ISO Windows 10/11', h: 'Путь к ISO на этом ПК, например C:\\ISO\\Win11_24H2_Russian_x64.iso. Кнопка «Выбрать…» — в главном окне, на вкладке «Образы».' },
   { k: 'virtioPath', path: true, l: 'ISO virtio-win', t: 'text', d: '', w: 2, h: 'Пусто — программа предложит скачать virtio-win.iso (~880 МБ) с fedorapeople.org. Нужен для агента буфера обмена и перетаскивания файлов.' },
   { k: 'tplNet', l: 'Интернет при подготовке образа', t: 'sel', d: ctx => ctx.ws.vpn.outbounds.length ? 'gw' : 'nat', opts: [['gw', 'Через VPN-шлюз'], ['nat', 'Напрямую (NAT этого ПК)'], ['none', 'Без сети']], h: 'Образ ещё обезличен, но если важно, чтобы даже он не ходил в сеть напрямую — выберите шлюз. Без сети не установятся WinFsp и агент буфера обмена.' },
   { k: 'edition', l: 'Редакция (имя образа)', t: 'text', d: 'Windows 11 Pro', h: 'Точное имя из install.wim. Узнать: dism /Get-WimInfo /WimFile:X:\\sources\\install.wim' },
@@ -373,7 +375,7 @@ function parseVless(link) {
   if (!m) throw new Error('Не похоже на ссылку vless://uuid@host:port?…');
   const q = new URLSearchParams(m[4] || '');
   const v = { uuid: decodeURIComponent(m[1]), address: m[2].replace(/^\[|\]$/g, ''), port: +m[3] };
-  const map = { security: 'security', sni: 'sni', fp: 'fp', pbk: 'pbk', sid: 'sid', spx: 'spx', flow: 'flow', path: 'path', host: 'host', serviceName: 'serviceName', mode: 'mode', alpn: 'alpn' };
+  const map = { security: 'security', sni: 'sni', fp: 'fp', pbk: 'pbk', sid: 'sid', spx: 'spx', flow: 'flow', path: 'path', host: 'host', serviceName: 'serviceName', mode: 'mode', alpn: 'alpn', encryption: 'encryption' };
   for (const [a, b] of Object.entries(map)) if (q.get(a)) v[b] = q.get(a);
   const type = q.get('type');
   if (type) v.network = type === 'raw' ? 'tcp' : type === 'splithttp' ? 'xhttp' : type;
@@ -387,7 +389,7 @@ function parseVless(link) {
 
 function toVless(ws, o) {
   const g = k => obGet(ws, o, k);
-  const q = new URLSearchParams({ encryption: 'none', type: g('network'), security: g('security') });
+  const q = new URLSearchParams({ encryption: g('encryption') || 'none', type: g('network'), security: g('security') });
   const add = (k, v) => { if (v && v !== 'none') q.set(k, v); };
   add('flow', g('flow'));
   if (g('security') !== 'none') { add('sni', g('sni')); add('fp', g('fp')); }

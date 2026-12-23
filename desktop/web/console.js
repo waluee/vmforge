@@ -25,7 +25,7 @@ function overlay(text, buttons, isErr) {
   const ov = $('#overlay');
   if (!text) { ov.hidden = true; return; }
   ov.hidden = false;
-  ov.classList.toggle('err', !!isErr);
+  ov.classList.toggle('bad', !!isErr);
   $('#ov-text').textContent = text;
   const b = $('#ov-btns'); b.innerHTML = '';
   for (const [label, fn, cls] of buttons || []) {
@@ -52,7 +52,7 @@ function connect(url, password) {
     rfb.focus();
     $('#st').className = 'dot running';
     if (clipMode !== 'off' && !info.vncClipboard)
-      toast('У этой машины выключен общий буфер обмена (профиль, вкладка «Видео»). Можно использовать «⌨ Напечатать».');
+      toast('У этой машины выключен общий буфер обмена (профиль, вкладка «Видео»). Текст можно напечатать через меню «Клавиши».');
     if (info.accel === 'tcg') toast('Машина работает без аппаратного ускорения (WHPX недоступен) — будет очень медленно.', true);
     syncHostClipboard();
   });
@@ -60,6 +60,7 @@ function connect(url, password) {
     $('#st').className = 'dot';
     if (closing) return;
     rfb = null;
+    if (info.reboot) { overlay('Машина перезагружается…'); return; }
     overlay(e.detail.clean ? 'Машина выключена или экран закрыт.' : 'Связь с экраном машины потеряна.', [
       ['Переподключиться', reconnect, 'primary'],
       ['К списку ВМ', back],
@@ -81,7 +82,7 @@ async function reconnect() {
     let st = null;
     try { st = await rpc('consoleInfo'); } catch (e) { /* выключена */ }
     if (!st) {
-      overlay('Машина выключена.', [['▶ Включить', async () => { overlay('Запуск…'); try { await rpc('connect', { id: info.id, start: true, gateway: null }); } catch (e) { overlay('Не удалось запустить: ' + e.message, [['К списку ВМ', back]], true); } }, 'primary'], ['К списку ВМ', back]], true);
+      overlay('Машина выключена.', [['Включить', async () => { overlay('Запуск…'); try { await rpc('connect', { id: info.id, start: true, gateway: null }); } catch (e) { overlay('Не удалось запустить: ' + e.message, [['К списку ВМ', back]], true); } }, 'primary'], ['К списку ВМ', back]], true);
       return;
     }
     info = st;
@@ -89,10 +90,10 @@ async function reconnect() {
   } catch (e) { overlay('Не удалось переподключиться: ' + e.message, [['Повторить', reconnect, 'primary'], ['К списку ВМ', back]], true); }
 }
 
-function back() {
+function back(log) {
   closing = true;
   try { if (rfb) rfb.disconnect(); } catch (e) { /* пусто */ }
-  rpc('disconnect');
+  rpc('disconnect', { log: typeof log === 'string' ? log : '' });
 }
 
 /* ---------------------------------------------------------------- масштаб и полный экран */
@@ -108,7 +109,8 @@ function applyScale() {
 function setFsUi(on) {
   fullscreen = on;
   document.body.classList.toggle('fs', on);
-  $('#b-full').textContent = on ? '❐ В окне' : '⛶ Полный экран';
+  $('#b-full').replaceChildren(ico(on ? 'window' : 'full'));
+  $('#b-full').title = (on ? 'В окне' : 'Полный экран') + ' (Ctrl+Alt+Enter)';
   $('#b-pin').hidden = !on;
   if (!on) document.body.classList.remove('bar-open');
 }
@@ -188,7 +190,7 @@ on('upload', m => {
     const mb = n => (n / 1048576).toFixed(1);
     showUpload(m.message ? `${m.name}: ${m.message}` : `${m.name} — ${mb(m.done)} из ${mb(m.total)} МБ`, m.total ? m.done / m.total : 0);
   } else if (m.state === 'done') {
-    showUpload(`✓ ${m.name} → ${m.message}`, 1);
+    showUpload(`${m.name} → ${m.message}`, 1);
     upHide = setTimeout(() => { $('#upload').hidden = true; }, 5000);
   } else if (m.state === 'error') {
     $('#upload').hidden = true;
@@ -219,6 +221,8 @@ document.addEventListener('drop', e => {
 }, true);
 
 /* ---------------------------------------------------------------- панель */
+document.querySelectorAll('[data-i]').forEach(b => b.append(ico(b.dataset.i)));
+
 function menu(anchor, items) {
   document.querySelectorAll('.menu').forEach(m => m.remove());
   const m = document.createElement('div'); m.className = 'menu';
@@ -242,18 +246,27 @@ async function power(action, label, confirmText) {
 
 $('#b-back').onclick = back;
 $('#b-full').onclick = () => rpc('fullscreen', {});
-$('#b-cad').onclick = () => { if (rfb) { rfb.sendCtrlAltDel(); rfb.focus(); } };
-$('#b-type').onclick = typeText;
+$('#b-keys').onclick = e => menu(e.currentTarget, [
+  ['Ctrl+Alt+Del', () => { if (rfb) { rfb.sendCtrlAltDel(); rfb.focus(); } }],
+  ['Win+R', () => rpc('sendKeys', { keys: ['meta_l-r'] })],
+  ['Alt+Tab', () => rpc('sendKeys', { keys: ['alt-tab'] })],
+  ['Ctrl+Shift+Esc', () => rpc('sendKeys', { keys: ['ctrl-shift-esc'] })],
+  ['Напечатать текст из буфера (латиница)', typeText],
+]);
 $('#b-files').onclick = () => rpc('pickFiles').catch(e => { $('#upload').hidden = true; toast('Передача не удалась: ' + e.message, true); });
 $('#b-power').onclick = e => menu(e.currentTarget, [
-  ['⏻ Выключить (корректно)', () => power('shutdown', 'Отправлена команда выключения')],
-  ['⟲ Сброс (reset)', () => power('reset', 'Машина сброшена', 'Жёсткий сброс? Несохранённые данные будут потеряны.')],
-  ['⏸ Пауза / продолжить', () => power(info.status === 'paused' ? 'resume' : 'pause', 'Готово')],
-  ['■ Выключить принудительно', () => power('poweroff', 'Машина выключена', 'Выключить принудительно? Это как выдернуть питание.')],
-  ['⌨ Win+R', () => rpc('sendKeys', { keys: ['meta_l-r'] })],
-  ['⌨ Alt+Tab', () => rpc('sendKeys', { keys: ['alt-tab'] })],
-  ['⌨ Ctrl+Shift+Esc', () => rpc('sendKeys', { keys: ['ctrl-shift-esc'] })],
+  ['Выключить', () => power('shutdown', 'Отправлена команда выключения')],
+  [info.status === 'paused' ? 'Продолжить' : 'Пауза', () => power(info.status === 'paused' ? 'resume' : 'pause', 'Готово')],
+  ['Перезагрузить (сброс)', () => power('reset', 'Машина сброшена', 'Жёсткий сброс? Несохранённые данные будут потеряны.')],
+  ['Выключить принудительно', () => power('poweroff', 'Машина выключена', 'Выключить принудительно? Это как выдернуть питание.')],
 ]);
+on('installStall', m => {
+  if (!info || m.id !== info.id) return;
+  $('#stall span').textContent = `Установка не двигается уже ${m.minutes} мин. Начните её заново; если не поможет, выгрузите журнал.`;
+  $('#stall').hidden = false;
+});
+$('#s-reset').onclick = async () => { $('#stall').hidden = true; await power('reset', 'Установка начата заново'); };
+$('#s-log').onclick = () => back(info.id);
 $('#scale').onchange = e => { applyScale(); rpc('setPref', { key: 'scale', value: e.target.value }); if (rfb) rfb.focus(); };
 $('#clip').onchange = e => { clipMode = e.target.value; rpc('setPref', { key: 'clipboardMode', value: clipMode }); syncHostClipboard(); if (rfb) rfb.focus(); };
 document.addEventListener('contextmenu', e => { if (!e.target.closest('#bar')) e.preventDefault(); });
@@ -262,6 +275,9 @@ on('fullscreen', m => { setFsUi(m.on); if (rfb) rfb.focus(); });
 on('vmStatus', m => {
   if (!info || m.id !== info.id) return;
   info.status = m.status;
+  info.reboot = !!m.reboot || (info.reboot && m.status !== 'stopped' && m.status !== 'running');
+  if (info.reboot && !rfb) overlay('Машина перезагружается…');
+  if (m.status === 'stopped' && !rfb && !closing) reconnect();
   // машина снова включилась (например, после первичной настройки и снимка) — подключиться заново
   if (m.status === 'running' && !rfb && !closing) setTimeout(reconnect, 1500);
 });
@@ -275,6 +291,6 @@ on('vmStatus', m => {
   clipMode = info.clipboardMode;
   $('#clip').value = clipMode;
   $('#scale').value = info.scale;
-  setFsUi(info.fullscreen);
+  setFsUi(!!info.fullscreen);
   connect(info.wsUrl, info.password);
 })();

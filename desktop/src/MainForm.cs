@@ -32,7 +32,7 @@ public sealed class MainForm : Form
         engine = new Engine(S, (n, d) => { try { BeginInvoke(() => Event(n, d)); } catch { /* окно закрыто */ } });
         uploader = new Uploader(S, engine);
         Text = "VMForge";
-        BackColor = Color.FromArgb(14, 18, 23);
+        BackColor = Color.FromArgb(241, 245, 244);
         MinimumSize = new Size(760, 520);
         Size = new Size(1280, 820);
         StartPosition = FormStartPosition.CenterScreen;
@@ -73,7 +73,8 @@ public sealed class MainForm : Form
         WebHost.Setup(core, env, this);
         core.WebMessageReceived += OnMessage;
         core.DocumentTitleChanged += (_, _) => UpdateTitle();
-        try { await engine.Reattach(); } catch { /* нет QEMU или библиотеки */ }
+        Log.Start(SystemInfo());
+        try { await engine.Reattach(); } catch (Exception e) { Log.Warn("app", "переподключение к машинам: " + e.Message); }
         core.Navigate(WebHost.AppOrigin + "/home.html");
     }
 
@@ -121,12 +122,14 @@ public sealed class MainForm : Form
         bool fromConsole = src.AbsolutePath.StartsWith("/console.html");
 
         int id = 0;
+        string name = "?";
         try
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var msg = doc.RootElement;
             id = msg.TryGetProperty("id", out var i) ? i.GetInt32() : 0;
-            var cmd = msg.GetProperty("cmd").GetString();
+            var cmd = name = msg.GetProperty("cmd").GetString();
+            if (!Quiet.Contains(cmd)) Log.Info("ui", cmd + (Arg(msg.TryGetProperty("args", out var la) ? la : default, "id") is { } lid ? " " + lid : ""));
             var args = msg.TryGetProperty("args", out var a) ? a.Clone() : default;
             var files = new List<string>();
             if (e.AdditionalObjects != null)
@@ -136,8 +139,25 @@ public sealed class MainForm : Form
             var result = await HandleCommand(cmd, args, files, fromConsole);
             Reply(id, true, result, null);
         }
-        catch (VmfException ex) { Reply(id, false, null, ex.Message); }
-        catch (Exception ex) { Reply(id, false, null, ex.Message); }
+        catch (Exception ex) { Log.Error("ui:" + name, ex); Reply(id, false, null, ex.Message); }
+    }
+
+    // частые и служебные запросы страниц в журнал не пишем
+    static readonly HashSet<string> Quiet = new() { "state", "library", "diskSpace", "consoleInfo", "getClipboard", "setClipboard", "setPref", "logText", "logSources", "pageError", "sendKeys" };
+
+    string SystemInfo()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"VMForge {Application.ProductVersion.Split('+')[0]}, .NET {Environment.Version}");
+        sb.AppendLine($"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Globalization.CultureInfo.CurrentUICulture.Name}");
+        sb.AppendLine($"CPU: {Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "?")}, потоков {Environment.ProcessorCount}");
+        sb.AppendLine($"Память: {new Microsoft.VisualBasic.Devices.ComputerInfo().TotalPhysicalMemory >> 20} МБ");
+        var q = Qemu.Dir(S);
+        sb.AppendLine("QEMU: " + (q == null ? "не найден" : q + ", " + (FileVersionInfo.GetVersionInfo(Path.Combine(q, "qemu-system-x86_64.exe")).ProductVersion ?? "версия неизвестна")));
+        sb.AppendLine("WinHvPlatform.dll: " + (File.Exists(Path.Combine(Environment.SystemDirectory, "WinHvPlatform.dll")) ? "есть" : "нет (компонент WHPX не включён)"));
+        sb.AppendLine($"Библиотека: {engine.Root}, свободно {Storage.Gb(Storage.Free(engine.Root))}");
+        sb.Append($"Настройки: ускорение {S.Accel}, CPU {S.CpuModel}, порты {S.HubPort}/{S.DavPort}");
+        return sb.ToString();
     }
 
     void Reply(int id, bool ok, object result, string error)
@@ -283,6 +303,7 @@ public sealed class MainForm : Form
                     "share" => engine.ShareRoot ?? engine.DefaultShare,
                     "vm" => engine.Get(Arg(a, "id")).DirPath,
                     "gateway" => Path.Combine(engine.Root, "gateway"),
+                    "logs" => Log.Dir,
                     _ => throw new ArgumentException("Неизвестная папка"),
                 };
                 Directory.CreateDirectory(path);
@@ -316,6 +337,28 @@ public sealed class MainForm : Form
 
             case "rename": engine.Rename(Arg(a, "id"), Arg(a, "name")); return null;
             case "delete": engine.Delete(Arg(a, "id")); return null;
+            /* ---------- журнал ---------- */
+            case "pageError": Log.Error("page", Arg(a, "text")); return null;
+            case "logSources":
+                return new[] { new { id = "app", name = "Программа" }, new { id = "gateway", name = "VPN-шлюз" } }
+                    .Concat(engine.All().Select(r => new { id = r.Id, name = r.Name })).ToList();
+            case "logText":
+            {
+                var id = Arg(a, "id");
+                if (id is null or "app") return Log.AppText();
+                if (id == "gateway") return Log.Tail(Path.Combine(engine.Gw.DirPath, "qemu.log")) + Log.Tail(Path.Combine(engine.Gw.DirPath, "serial.log"));
+                var r = engine.Get(id);
+                return Log.Tail(r.PrevLogFile) + Log.Tail(r.LogFile);
+            }
+            case "logExport":
+            {
+                using var dlg = new SaveFileDialog { Title = "Выгрузить журнал", Filter = "Архив (*.zip)|*.zip", FileName = $"vmforge-log-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
+                if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                var file = dlg.FileName; var sys = SystemInfo();
+                await Task.Run(() => Log.Export(file, engine, sys));
+                return file;
+            }
+
             case "log": { var r = engine.Get(Arg(a, "id")); return File.Exists(r.LogFile) ? File.ReadAllText(r.LogFile) : ""; }
 
             case "start":
@@ -346,7 +389,7 @@ public sealed class MainForm : Form
             case "gwReset":
                 if (engine.RunningCount > 0) throw new VmfException("Сначала выключите все машины");
                 await engine.Gw.Reset(); return engine.Gw.View();
-            case "gwLog": return engine.Gw.Log();
+            case "gwLog": return engine.Gw.ConsoleText();
 
             /* ---------- экран машины ---------- */
             case "connect":
@@ -382,7 +425,7 @@ public sealed class MainForm : Form
             case "disconnect":
                 consoleVm = null;
                 if (fullscreen) SetFullscreen(false);
-                web.CoreWebView2.Navigate(WebHost.AppOrigin + "/home.html");
+                web.CoreWebView2.Navigate(WebHost.AppOrigin + "/home.html" + (Arg(a, "log") is { Length: > 0 } lg ? "#log=" + Uri.EscapeDataString(lg) : ""));
                 UpdateTitle();
                 return null;
 
