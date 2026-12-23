@@ -3,49 +3,44 @@
 <head>
   <meta charset="utf-8">
   <title>VMForge — экран ВМ</title>
-  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="/editor/css/theme.css">
   <link rel="stylesheet" href="console.css">
 </head>
-<body>
+<body data-mode="vms">
   <div id="bar">
     <div class="left">
-      <button id="b-back" class="ghost" type="button" title="Отключиться и вернуться к списку">←</button>
+      <button id="b-back" class="iconbtn" data-i="back" type="button" title="Вернуться к списку (машина продолжит работать)"></button>
       <span id="st" class="dot"></span>
       <b id="title">…</b>
     </div>
-    <div class="mid">
-      <label title="Как показывать экран ВМ">
-        <select id="scale">
-          <option value="fit">Вписать в окно</option>
-          <option value="real">1:1</option>
-          <option value="remote">Разрешение ВМ = окно</option>
-        </select>
-      </label>
-      <label title="Общий буфер обмена между этим ПК и ВМ">📋
-        <select id="clip">
-          <option value="both">Буфер: в обе стороны</option>
-          <option value="toVm">Буфер: ПК → ВМ</option>
-          <option value="fromVm">Буфер: ВМ → ПК</option>
-          <option value="off">Буфер: выключен</option>
-        </select>
-      </label>
-      <button id="b-type" type="button" title="Напечатать текст из буфера обмена ПК как ввод с клавиатуры (только латиница, раскладка EN в ВМ) — работает без агента">⌨ Напечатать</button>
-      <button id="b-files" type="button" title="Передать файлы в ВМ (или перетащите их в окно)">📁 Файлы</button>
-      <button id="b-cad" type="button" title="Отправить Ctrl+Alt+Del">Ctrl+Alt+Del</button>
-      <button id="b-power" type="button" title="Питание">⏻</button>
-    </div>
     <div class="right">
-      <button id="b-pin" class="ghost" type="button" title="Закрепить панель" hidden>📌</button>
-      <button id="b-full" type="button" title="Полный экран / окно (Ctrl+Alt+Enter)">⛶ Полный экран</button>
+      <select id="scale" title="Как показывать экран машины">
+        <option value="fit">Вписать в окно</option>
+        <option value="real">1:1</option>
+        <option value="remote">Разрешение по окну</option>
+      </select>
+      <select id="clip" title="Общий буфер обмена">
+        <option value="both">Буфер: ПК ↔ ВМ</option>
+        <option value="toVm">Буфер: ПК → ВМ</option>
+        <option value="fromVm">Буфер: ВМ → ПК</option>
+        <option value="off">Буфер выключен</option>
+      </select>
+      <button id="b-files" class="iconbtn" data-i="folder" type="button" title="Передать файлы (или перетащите их в окно)"></button>
+      <button id="b-keys" class="iconbtn" data-i="keyboard" type="button" title="Клавиши: Ctrl+Alt+Del, Win+R, напечатать текст из буфера"></button>
+      <button id="b-power" class="iconbtn" data-i="power" type="button" title="Питание"></button>
+      <button id="b-pin" class="iconbtn" data-i="pin" type="button" title="Закрепить панель" hidden></button>
+      <button id="b-full" class="iconbtn" data-i="full" type="button" title="Полный экран (Ctrl+Alt+Enter)"></button>
     </div>
   </div>
+  <div id="stall" class="banner warn" hidden><span></span><button id="s-reset" type="button">Начать заново</button><button id="s-log" type="button">Журнал</button></div>
   <div id="grip" title="Панель (Ctrl+Alt+Enter — выйти из полного экрана)"></div>
   <div id="screen"></div>
   <div id="overlay"><div class="box"><div class="spin"></div><div id="ov-text">Подключение…</div><div id="ov-btns"></div></div></div>
-  <div id="drop" hidden><div><div class="big">Отпустите, чтобы передать в ВМ</div><div id="drop-dest" class="muted"></div></div></div>
+  <div id="drop" hidden><div><div>Отпустите, чтобы передать в ВМ</div><div id="drop-dest" class="muted"></div></div></div>
   <div id="upload" hidden><div id="up-text"></div><div class="bar"><i id="up-bar"></i></div></div>
   <div id="toast"></div>
   <script src="bridge.js"></script>
+  <script src="/editor/js/icons.js"></script>
   <script type="module" src="console.js"></script>
 </body>
 </html>

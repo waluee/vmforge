@@ -32,7 +32,7 @@ public sealed class MainForm : Form
         engine = new Engine(S, (n, d) => { try { BeginInvoke(() => Event(n, d)); } catch { /* окно закрыто */ } });
         uploader = new Uploader(S, engine);
         Text = "VMForge";
-        BackColor = Color.FromArgb(14, 18, 23);
+        BackColor = Color.FromArgb(241, 245, 244);
         MinimumSize = new Size(760, 520);
         Size = new Size(1280, 820);
         StartPosition = FormStartPosition.CenterScreen;
@@ -425,7 +425,7 @@ public sealed class MainForm : Form
             case "disconnect":
                 consoleVm = null;
                 if (fullscreen) SetFullscreen(false);
-                web.CoreWebView2.Navigate(WebHost.AppOrigin + "/home.html");
+                web.CoreWebView2.Navigate(WebHost.AppOrigin + "/home.html" + (Arg(a, "log") is { Length: > 0 } lg ? "#log=" + Uri.EscapeDataString(lg) : ""));
                 UpdateTitle();
                 return null;
 

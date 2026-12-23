@@ -115,7 +115,7 @@ const OB_FIELDS = [
 const TPL_FIELDS = [
   { g: 'Золотой образ Windows (ставится один раз, полностью автоматически)' },
   { k: 'name', l: 'Имя', t: 'text', d: 'win-golden' },
-  { k: 'winIsoPath', path: true, l: 'ISO Windows', t: 'text', d: '', w: 2, val: v => v ? null : 'Выберите файл ISO Windows 10/11', h: 'Путь к ISO на этом ПК, например C:\\ISO\\Win11_24H2_Russian_x64.iso. Кнопка «Выбрать…» — в главном окне, в разделе «Шаблоны».' },
+  { k: 'winIsoPath', path: true, l: 'ISO Windows', t: 'text', d: '', w: 2, val: v => v ? null : 'Выберите файл ISO Windows 10/11', h: 'Путь к ISO на этом ПК, например C:\\ISO\\Win11_24H2_Russian_x64.iso. Кнопка «Выбрать…» — в главном окне, на вкладке «Образы».' },
   { k: 'virtioPath', path: true, l: 'ISO virtio-win', t: 'text', d: '', w: 2, h: 'Пусто — программа предложит скачать virtio-win.iso (~880 МБ) с fedorapeople.org. Нужен для агента буфера обмена и перетаскивания файлов.' },
   { k: 'tplNet', l: 'Интернет при подготовке образа', t: 'sel', d: ctx => ctx.ws.vpn.outbounds.length ? 'gw' : 'nat', opts: [['gw', 'Через VPN-шлюз'], ['nat', 'Напрямую (NAT этого ПК)'], ['none', 'Без сети']], h: 'Образ ещё обезличен, но если важно, чтобы даже он не ходил в сеть напрямую — выберите шлюз. Без сети не установятся WinFsp и агент буфера обмена.' },
   { k: 'edition', l: 'Редакция (имя образа)', t: 'text', d: 'Windows 11 Pro', h: 'Точное имя из install.wim. Узнать: dism /Get-WimInfo /WimFile:X:\\sources\\install.wim' },

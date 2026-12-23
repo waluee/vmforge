@@ -64,7 +64,7 @@ function exportDialog(ws, choices, preselect) {
     const hasPw = !!(c && (c.tpl || (c.profiles || []).some(p => isSet(p.v.password))));
     sec.parentNode.style.display = hasSec ? '' : 'none';
     pw.parentNode.style.display = hasPw ? '' : 'none';
-    note.textContent = (hasSec && sec.checked) || (hasPw && pw.checked) ? '⚠ Файл будет содержать ключи VPN и/или пароли в открытом виде — храните и передавайте его как секрет.' : '';
+    note.textContent = (hasSec && sec.checked) || (hasPw && pw.checked) ? 'Файл будет содержать ключи VPN и/или пароли в открытом виде — храните и передавайте его как секрет.' : '';
   };
   modal('Экспорт', h('div', { class: 'form' },
     h('p', { class: 'muted', style: 'margin:0' }, 'Всё выбранное записывается в один файл .json. Его можно импортировать здесь же или на другом компьютере — перед импортом будет видно, что именно в нём есть.'),

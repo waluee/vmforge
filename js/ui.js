@@ -106,10 +106,10 @@ function buildField(f, obj, scope) {
       oninput: e => commit(scope, obj, f, f.t === 'num' && e.target.value !== '' ? Number(e.target.value) : e.target.value),
     });
     ctl.append(input);
-    if (f.t === 'pass') ctl.append(h('button', { type: 'button', class: 'ic', title: 'Показать/скрыть', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } }, '👁'));
+    if (f.t === 'pass') ctl.append(h('button', { type: 'button', class: 'ic', title: 'Показать/скрыть', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } }, ico('eye')));
   }
-  if (f.rnd) ctl.append(h('button', { type: 'button', class: 'ic', title: 'Сгенерировать новое случайное значение', onclick: () => { obj.v[f.k] = f.rnd(ctxFor(scope, obj)); item.sync(); changed(); } }, '🎲'));
-  const reset = h('button', { type: 'button', class: 'ic', title: 'Вернуть рекомендуемое значение', onclick: () => { delete obj.v[f.k]; item.sync(); changed(); } }, '↺');
+  if (f.rnd) ctl.append(h('button', { type: 'button', class: 'ic', title: 'Сгенерировать новое случайное значение', onclick: () => { obj.v[f.k] = f.rnd(ctxFor(scope, obj)); item.sync(); changed(); } }, ico('shuffle')));
+  const reset = h('button', { type: 'button', class: 'ic', title: 'Вернуть рекомендуемое значение', onclick: () => { delete obj.v[f.k]; item.sync(); changed(); } }, ico('undo'));
   ctl.append(reset);
   wrap.append(lab, ctl, msg);
   if (fHint(f)) wrap.append(h('div', { class: 'hint' }, fHint(f)));
@@ -188,17 +188,17 @@ function renderNav() {
   const nav = $('#nav'); const scroll = nav.scrollTop; nav.innerHTML = '';
   const cnt = (pred) => issues.filter(pred);
   const badgeFor = list => { const e = list.filter(i => i.level === 'error').length, w = list.length - e; return e ? h('span', { class: 'badge err' }, e) : w ? h('span', { class: 'badge warn' }, w) : null; };
-  const item = (page, ico, title, sub, badge, extra = {}) => h('div', {
+  const item = (page, icon, title, sub, badge, extra = {}) => h('div', {
     class: 'nav-item' + (view.page === page && (!extra.pid || view.pid === extra.pid) ? ' active' : ''),
     onclick: () => go(page, extra),
-  }, h('span', { class: 'ico' }, ico), h('span', { class: 'grow' }, h('span', { class: 't' }, title), sub ? h('span', { class: 's' }, sub) : null), badge);
+  }, ico(icon), h('span', { class: 'grow' }, h('span', { class: 't' }, title), sub ? h('span', { class: 's' }, sub) : null), badge);
 
   nav.append(h('div', { class: 'nav-sec' }, 'Инфраструктура'));
-  nav.append(item('host', '⌂', 'Сеть и общая папка', `${getH(ws, 'subnet')}.0/24 · ${bool(getH(ws, 'shareOn')) ? 'папка ' + getH(ws, 'shareLetter') + ':' : 'без папки'}`, badgeFor(cnt(i => i.scope === 'host'))));
-  nav.append(item('vpn', '⇄', 'VPN-шлюз и серверы', ws.vpn.outbounds.length ? ws.vpn.outbounds.map(o => obTag(ws, o)).join(', ') : 'нет серверов', badgeFor(cnt(i => i.scope === 'vpn' || i.scope === 'ob'))));
-  nav.append(item('tpl', '▣', 'Золотой образ Windows', getT(ws, 'edition'), badgeFor(cnt(i => i.scope === 'tpl'))));
+  nav.append(item('host', 'folder', 'Сеть и общая папка', `${getH(ws, 'subnet')}.0/24 · ${bool(getH(ws, 'shareOn')) ? 'папка ' + getH(ws, 'shareLetter') + ':' : 'без папки'}`, badgeFor(cnt(i => i.scope === 'host'))));
+  nav.append(item('vpn', 'shield', 'VPN-шлюз и серверы', ws.vpn.outbounds.length ? ws.vpn.outbounds.map(o => obTag(ws, o)).join(', ') : 'нет серверов', badgeFor(cnt(i => i.scope === 'vpn' || i.scope === 'ob'))));
+  nav.append(item('tpl', 'disc', 'Золотой образ Windows', getT(ws, 'edition'), badgeFor(cnt(i => i.scope === 'tpl'))));
 
-  const sec = h('div', { class: 'nav-sec' }, `Профили (${ws.profiles.length})`, h('button', { class: 'small primary', type: 'button', onclick: newProfileDialog }, '+ Новый'));
+  const sec = h('div', { class: 'nav-sec' }, `Профили (${ws.profiles.length})`, h('button', { class: 'small', type: 'button', onclick: newProfileDialog }, 'Новый'));
   nav.append(sec);
   if (ws.profiles.length > 5) nav.append(h('input', { class: 'nav-filter', placeholder: 'Поиск по имени, IP, модели ПК…', value: view.filter, oninput: e => { view.filter = e.target.value; renderNav(); setTimeout(() => { const i = $('.nav-filter'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); } }));
   const q = view.filter.trim().toLowerCase();
@@ -208,28 +208,31 @@ function renderNav() {
     const label = presetOf(getP(ws, p, 'preset')).label;
     if (q && !(name + ' ' + sub + ' ' + label + ' ' + getP(ws, p, 'hostname')).toLowerCase().includes(q)) continue;
     shown++;
-    nav.append(item('profile', '▭', name, sub, badgeFor(cnt(i => i.scope === 'profile' && i.id === p.id)), { pid: p.id }));
+    nav.append(item('profile', 'chip', name, sub, badgeFor(cnt(i => i.scope === 'profile' && i.id === p.id)), { pid: p.id }));
   }
   if (!ws.profiles.length) nav.append(h('div', { class: 'nav-empty' }, 'Профилей пока нет'));
   else if (!shown) nav.append(h('div', { class: 'nav-empty' }, 'Ничего не найдено'));
 
   nav.append(h('div', { class: 'nav-sec' }, 'Результат'));
   const errs = issues.filter(i => i.level === 'error').length;
-  nav.append(item('check', '✓', 'Проверка', errs ? `${errs} ошиб.` : issues.length ? `${issues.length} предупр.` : 'всё в порядке', errs ? h('span', { class: 'badge err' }, errs) : issues.length ? h('span', { class: 'badge warn' }, issues.length) : h('span', { class: 'badge ok' }, 'OK')));
+  nav.append(item('check', 'check', 'Проверка', errs ? `${errs} ошиб.` : issues.length ? `${issues.length} предупр.` : 'всё в порядке', errs ? h('span', { class: 'badge err' }, errs) : issues.length ? h('span', { class: 'badge warn' }, issues.length) : h('span', { class: 'badge ok' }, 'OK')));
   nav.scrollTop = scroll;
 }
 
 function go(page, extra = {}) {
+  const moved = view.page !== page || (extra.pid && view.pid !== extra.pid);
   view.page = page;
   if (extra.pid) view.pid = extra.pid;
   if (extra.tab) view.tab = extra.tab;
   renderPage(); renderNav();
   $('#main').scrollTop = 0;
+  if (moved) $('#main').firstChild.classList.add('fade');
 }
 
 /* ============================================================ страницы */
 function renderPage() {
   items = []; refreshers = [];
+  document.body.dataset.mode = { host: 'gateway', vpn: 'gateway', tpl: 'tpls', profile: 'profiles' }[view.page] || 'common';
   const main = $('#main'); main.innerHTML = '';
   const page = h('div', { class: 'page' });
   main.append(page);
@@ -237,11 +240,6 @@ function renderPage() {
   for (const it of items) it.refresh();
   for (const r of refreshers) r();
 }
-
-const legend = () => h('div', { class: 'legend' },
-  h('span', null, h('i', { style: 'background:var(--ph)' }), 'серый текст — рекомендуемое значение, используется если поле пустое'),
-  h('span', null, h('i', { style: 'background:var(--acc)' }), 'полоса слева — значение задано вами'),
-  h('span', null, '↺ — вернуть рекомендуемое, 🎲 — новое случайное'));
 
 function pageHead(title, lead, ...acts) {
   return h('div', { class: 'ph' }, h('div', null, h('h1', null, title), lead ? h('p', { class: 'lead' }, lead) : null), acts.length ? h('div', { class: 'acts' }, acts) : null);
@@ -251,28 +249,28 @@ function pageHead(title, lead, ...acts) {
 function diagramSvg() {
   const H = k => getH(ws, k);
   const n = ws.profiles.length, obs = ws.vpn.outbounds.map(o => obTag(ws, o));
-  const vms = ws.profiles.slice(0, 4).map((p, i) => `<g transform="translate(20,${28 + i * 46})"><rect width="190" height="36" rx="6" fill="#19212a" stroke="#314052"/><text x="12" y="15" fill="#e4ebf2" font-size="12">${xmlE(String(getP(ws, p, 'name')).slice(0, 26))}</text><text x="12" y="29" fill="#93a1b0" font-size="11">${xmlE(getP(ws, p, 'ip'))} → ${xmlE(getP(ws, p, 'outbound') || '—')}</text></g>`).join('');
-  const more = n > 4 ? `<text x="115" y="${28 + 4 * 46 + 12}" fill="#66778a" font-size="11" text-anchor="middle">… и ещё ${n - 4}</text>` : '';
+  const vms = ws.profiles.slice(0, 4).map((p, i) => `<g transform="translate(20,${28 + i * 46})"><rect width="190" height="36" rx="6" fill="#ffffff" stroke="#c6cace"/><text x="12" y="15" fill="#22252a" font-size="12">${xmlE(String(getP(ws, p, 'name')).slice(0, 26))}</text><text x="12" y="29" fill="#646a72" font-size="11">${xmlE(getP(ws, p, 'ip'))} → ${xmlE(getP(ws, p, 'outbound') || '—')}</text></g>`).join('');
+  const more = n > 4 ? `<text x="115" y="${28 + 4 * 46 + 12}" fill="#858b93" font-size="11" text-anchor="middle">… и ещё ${n - 4}</text>` : '';
   const h0 = Math.max(4, Math.min(n, 4)) * 46 + 50;
   const cy = h0 / 2;
-  const servers = (obs.length ? obs : ['нет серверов']).slice(0, 4).map((t, i, a) => { const y = cy - (a.length - 1) * 22 + i * 44; return `<g><rect x="760" y="${y - 16}" width="150" height="32" rx="6" fill="#19212a" stroke="${obs.length ? '#3dbfae' : '#f07470'}"/><text x="835" y="${y + 4}" fill="#e4ebf2" font-size="12" text-anchor="middle">VLESS · ${xmlE(t).slice(0, 14)}</text><line x1="700" y1="${cy}" x2="760" y2="${y}" stroke="#3dbfae" stroke-width="1.5"/></g>`; }).join('');
+  const servers = (obs.length ? obs : ['нет серверов']).slice(0, 4).map((t, i, a) => { const y = cy - (a.length - 1) * 22 + i * 44; return `<g><rect x="760" y="${y - 16}" width="150" height="32" rx="6" fill="#ffffff" stroke="${obs.length ? '#a8482a' : '#b3352c'}"/><text x="835" y="${y + 4}" fill="#22252a" font-size="12" text-anchor="middle">VLESS · ${xmlE(t).slice(0, 14)}</text><line x1="700" y1="${cy}" x2="760" y2="${y}" stroke="#a8482a" stroke-width="1.5"/></g>`; }).join('');
   return svgEl(`<svg class="diagram" viewBox="0 0 930 ${h0}" xmlns="http://www.w3.org/2000/svg">
-    <rect x="232" y="14" width="140" height="${h0 - 28}" rx="8" fill="rgba(61,191,174,.06)" stroke="#2b8f84" stroke-dasharray="4 4"/>
-    <text x="302" y="34" fill="#3dbfae" font-size="13" text-anchor="middle" font-weight="600">Внутренняя сеть</text>
-    <text x="302" y="52" fill="#93a1b0" font-size="11" text-anchor="middle">${xmlE(H('subnet'))}.0/24</text>
-    <text x="302" y="${h0 - 40}" fill="#66778a" font-size="10.5" text-anchor="middle">без выхода</text>
-    <text x="302" y="${h0 - 26}" fill="#66778a" font-size="10.5" text-anchor="middle">наружу</text>
-    ${ws.profiles.slice(0, 4).map((p, i) => `<line x1="210" y1="${46 + i * 46}" x2="232" y2="${46 + i * 46}" stroke="#314052" stroke-width="2"/>`).join('')}
+    <rect x="232" y="14" width="140" height="${h0 - 28}" rx="8" fill="rgba(168,72,42,.06)" stroke="#a8482a" stroke-dasharray="4 4"/>
+    <text x="302" y="34" fill="#a8482a" font-size="13" text-anchor="middle" font-weight="600">Внутренняя сеть</text>
+    <text x="302" y="52" fill="#646a72" font-size="11" text-anchor="middle">${xmlE(H('subnet'))}.0/24</text>
+    <text x="302" y="${h0 - 40}" fill="#858b93" font-size="10.5" text-anchor="middle">без выхода</text>
+    <text x="302" y="${h0 - 26}" fill="#858b93" font-size="10.5" text-anchor="middle">наружу</text>
+    ${ws.profiles.slice(0, 4).map((p, i) => `<line x1="210" y1="${46 + i * 46}" x2="232" y2="${46 + i * 46}" stroke="#c6cace" stroke-width="2"/>`).join('')}
     ${vms}${more}
-    <line x1="372" y1="${cy}" x2="420" y2="${cy}" stroke="#314052" stroke-width="2"/>
-    <rect x="420" y="${cy - 48}" width="190" height="96" rx="8" fill="#19212a" stroke="#3dbfae"/>
-    <text x="515" y="${cy - 26}" fill="#e4ebf2" font-size="13" text-anchor="middle" font-weight="600">VPN-шлюз (Linux-ВМ)</text>
-    <text x="515" y="${cy - 8}" fill="#93a1b0" font-size="11" text-anchor="middle">xray TPROXY · DHCP</text>
-    <text x="515" y="${cy + 9}" fill="#93a1b0" font-size="11" text-anchor="middle">маршрутизации нет</text>
-    <text x="515" y="${cy + 26}" fill="#93a1b0" font-size="11" text-anchor="middle">наружу — только к VLESS</text>
-    <text x="515" y="${cy + 41}" fill="#66778a" font-size="10.5" text-anchor="middle">${xmlE(H('gwIp'))}</text>
-    <line x1="610" y1="${cy}" x2="700" y2="${cy}" stroke="#3dbfae" stroke-width="1.5"/>
-    <text x="655" y="${cy - 8}" fill="#66778a" font-size="10.5" text-anchor="middle">NAT этого ПК</text>
+    <line x1="372" y1="${cy}" x2="420" y2="${cy}" stroke="#c6cace" stroke-width="2"/>
+    <rect x="420" y="${cy - 48}" width="190" height="96" rx="8" fill="#ffffff" stroke="#a8482a"/>
+    <text x="515" y="${cy - 26}" fill="#22252a" font-size="13" text-anchor="middle" font-weight="600">VPN-шлюз (Linux-ВМ)</text>
+    <text x="515" y="${cy - 8}" fill="#646a72" font-size="11" text-anchor="middle">xray TPROXY · DHCP</text>
+    <text x="515" y="${cy + 9}" fill="#646a72" font-size="11" text-anchor="middle">маршрутизации нет</text>
+    <text x="515" y="${cy + 26}" fill="#646a72" font-size="11" text-anchor="middle">наружу — только к VLESS</text>
+    <text x="515" y="${cy + 41}" fill="#858b93" font-size="10.5" text-anchor="middle">${xmlE(H('gwIp'))}</text>
+    <line x1="610" y1="${cy}" x2="700" y2="${cy}" stroke="#a8482a" stroke-width="1.5"/>
+    <text x="655" y="${cy - 8}" fill="#858b93" font-size="10.5" text-anchor="middle">NAT этого ПК</text>
     ${servers}
   </svg>`);
 }
@@ -282,7 +280,6 @@ function pageHost(page) {
   const dia = h('div', { class: 'card' });
   page.append(dia);
   refreshers.push(() => { dia.innerHTML = ''; dia.append(diagramSvg()); });
-  page.append(legend());
   page.append(h('div', { class: 'card' }, renderForm(HOST_FIELDS, ws.host, 'host')));
 }
 
@@ -304,11 +301,10 @@ function addOutbounds(text) {
 
 function pageVpn(page) {
   page.append(pageHead('VPN-шлюз и серверы', 'Каждый сервер — отдельный выход (outbound) xray. Профиль выбирает выход на вкладке «Сеть»; шлюз сопоставляет машину и выход по её IP-адресу.'));
-  page.append(legend());
   const paste = h('textarea', { class: 'paste', placeholder: 'Вставьте одну или несколько ссылок vless://…  (каждую с новой строки)', spellcheck: 'false' });
   page.append(h('div', { class: 'card' }, h('h3', null, 'Добавить сервер'), paste,
     h('div', { class: 'row' },
-      h('button', { class: 'primary', type: 'button', onclick: () => { if (addOutbounds(paste.value)) { paste.value = ''; renderPage(); } } }, 'Добавить из ссылок'),
+      h('button', { type: 'button', onclick: () => { if (addOutbounds(paste.value)) { paste.value = ''; renderPage(); } } }, 'Добавить из ссылок'),
       h('button', { type: 'button', onclick: () => { const o = { id: R.uuid(), v: {} }; ws.vpn.outbounds.push(o); view.openOb = o.id; changed(); renderPage(); } }, 'Добавить вручную'),
       h('span', { class: 'faint' }, 'Поддерживаются reality / tls, транспорты tcp, xhttp, ws, grpc, httpupgrade.'))));
 
@@ -316,7 +312,7 @@ function pageVpn(page) {
   for (const o of ws.vpn.outbounds) {
     const open = view.openOb === o.id;
     const title = h('span', { class: 'name' }), addr = h('span', { class: 'addr' }), chips = h('span', { class: 'chips' });
-    const head = h('div', { class: 'ob-h', onclick: () => { view.openOb = open ? null : o.id; renderPage(); } }, h('span', null, open ? '▾' : '▸'), title, addr, chips);
+    const head = h('div', { class: 'ob-h', onclick: () => { view.openOb = open ? null : o.id; renderPage(); } }, h('span', null, ico(open ? 'down' : 'right')), title, addr, chips);
     const box = h('div', { class: 'ob' }, head);
     refreshers.push(() => {
       title.textContent = obTag(ws, o);
@@ -349,11 +345,10 @@ function pageVpn(page) {
 function pageTpl(page) {
   page.append(pageHead('Золотой образ Windows', 'Windows ставится один раз — полностью автоматически, без участия человека. Затем образ превращается в шаблон, и каждый профиль создаётся из него связанным клоном за несколько секунд.'));
   page.append(h('div', { class: 'card' }, h('h3', null, 'Как это работает'), h('ol', { class: 'steps' },
-    h('li', null, 'Укажите ISO Windows 10/11 ниже или выберите его при подготовке образа на главной странице (раздел «Образы Windows»). Редакция и язык подставятся из ISO автоматически.'),
-    h('li', null, 'В главном окне нажмите «Создать образ». Программа создаёт ВМ и подключает флешку VMFTOOLS с Autounattend.xml: разметка диска, редакция, пользователь, пропуск OOBE и проверок TPM/Secure Boot — всё автоматически. Окно установки можно смотреть, но трогать не нужно.'),
+    h('li', null, 'Укажите ISO Windows 10/11 ниже или выберите его при подготовке образа на главной странице (вкладка «Образы»). Редакция и язык подставятся из ISO автоматически.'),
+    h('li', null, 'В главном окне нажмите «Подготовить образ». Программа создаёт ВМ и подключает флешку VMFTOOLS с Autounattend.xml: разметка диска, редакция, пользователь, пропуск OOBE и проверок TPM/Secure Boot — всё автоматически. Окно установки можно смотреть, но трогать не нужно.'),
     h('li', null, 'При первом входе выполняется template-prep.ps1: драйверы, агенты, политики. Затем sysprep обобщает систему и ВМ выключается — образ готов.'),
     h('li', null, 'Каждая машина из профиля — связанный клон образа (создаётся за секунды) со своим Unattend.xml: имя ПК, пользователь, регион, MachineGuid и SMBIOS.'))));
-  page.append(legend());
   page.append(h('div', { class: 'card' }, renderForm(TPL_FIELDS, ws.tpl, 'tpl')));
 }
 
@@ -377,7 +372,7 @@ function pageProfile(page) {
   const title = h('h1'), lead = h('p', { class: 'lead' });
   page.append(h('div', { class: 'ph' }, h('div', null, title, lead), h('div', { class: 'acts' },
     h('button', { type: 'button', onclick: () => { const q = duplicateProfile(ws, p); ws.profiles.push(q); changed(); go('profile', { pid: q.id }); toast('Создана копия с новыми идентификаторами'); } }, 'Дублировать'),
-    h('button', { type: 'button', title: 'Новые серийные номера, MAC, UUID, MachineGuid, имя ПК', onclick: () => { const keep = { ipHost: p.seed.ipHost }; p.seed = Object.assign(makeSeed(getP(ws, p, 'preset')), keep); for (const k of UNIQUE_KEYS) if (!['name', 'ip'].includes(k)) delete p.v[k]; changed(); renderPage(); toast('Идентификаторы перегенерированы'); } }, '🎲 Новые идентификаторы'),
+    h('button', { type: 'button', title: 'Новые серийные номера, MAC, UUID, MachineGuid, имя ПК', onclick: () => { const keep = { ipHost: p.seed.ipHost }; p.seed = Object.assign(makeSeed(getP(ws, p, 'preset')), keep); for (const k of UNIQUE_KEYS) if (!['name', 'ip'].includes(k)) delete p.v[k]; changed(); renderPage(); toast('Идентификаторы перегенерированы'); } }, 'Новые идентификаторы'),
     h('button', { type: 'button', class: 'danger', onclick: () => modal('Удалить профиль?', h('p', null, `Профиль «${getP(ws, p, 'name')}» будет удалён (после «Сохранить»). Уже созданные из него машины не пострадают.`), [{ label: 'Отмена' }, { label: 'Удалить', cls: 'danger', fn: () => { ws.profiles = ws.profiles.filter(x => x !== p); view.page = ws.profiles[0] ? 'profile' : 'host'; view.pid = ws.profiles[0]?.id; changed(); renderPage(); } }]) }, 'Удалить'))));
   const sum = h('div', { class: 'summary' });
   page.append(sum);
@@ -395,9 +390,8 @@ function pageProfile(page) {
       tabs.append(h('div', { class: 'tab' + (view.tab === k ? ' active' : ''), onclick: () => { view.tab = k; renderPage(); } }, l, iss.length ? h('span', { class: 'badge ' + (e ? 'err' : 'warn') }, iss.length) : null));
     }
   });
-  page.append(legend());
   const card = h('div', { class: 'card' }, renderForm(PROFILE_FIELDS[view.tab], p, 'profile'),
-    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost small', onclick: () => { for (const f of PROFILE_FIELDS[view.tab]) if (f.k && f.k !== 'name' && f.k !== 'preset') delete p.v[f.k]; changed(); renderPage(); toast('Вкладка сброшена к рекомендуемым'); } }, '↺ Сбросить вкладку к рекомендуемым')));
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost small', onclick: () => { for (const f of PROFILE_FIELDS[view.tab]) if (f.k && f.k !== 'name' && f.k !== 'preset') delete p.v[f.k]; changed(); renderPage(); toast('Вкладка сброшена к рекомендуемым'); } }, 'Сбросить вкладку к рекомендуемым')));
   page.append(card);
 }
 
@@ -434,7 +428,7 @@ function modal(title, body, buttons) {
 }
 
 function newProfileDialog() {
-  const presetSel = h('select', null, h('option', { value: '*' }, '🎲 Случайный для каждого'), Object.entries(HW_PRESETS).map(([k, x]) => h('option', { value: k }, x.label)));
+  const presetSel = h('select', null, h('option', { value: '*' }, 'Случайный для каждого'), Object.entries(HW_PRESETS).map(([k, x]) => h('option', { value: k }, x.label)));
   const count = h('input', { type: 'number', value: 1, min: 1, max: 100 });
   const tags = ws.vpn.outbounds.map(o => obTag(ws, o));
   const obSel = h('select', null, h('option', { value: '' }, 'Выход по умолчанию'), tags.length > 1 ? h('option', { value: '*' }, 'По очереди по всем серверам') : null, tags.map(t => h('option', { value: t }, t)));
@@ -477,6 +471,7 @@ const handleImport = files => importFilesWithPreview(ws, files, msg => { changed
 /* ============================================================ запуск */
 $('#btn-export').onclick = editorExport;
 $('#btn-save').onclick = saveAndExit;
+$('#btn-home').append(ico('back'));
 $('#btn-home').onclick = leave;
 $('#btn-import').onclick = () => $('#file-input').click();
 $('#file-input').onchange = e => { handleImport([...e.target.files]); e.target.value = ''; };

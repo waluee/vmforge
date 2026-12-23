@@ -1,38 +1,19 @@
-html, body { background: #000; overflow: hidden; }
-body { display: flex; flex-direction: column; }
-
-#bar { height: 40px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line); z-index: 10; user-select: none; }
-#bar .left, #bar .mid, #bar .right { display: flex; align-items: center; gap: 6px; min-width: 0; }
-#bar .left b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30vw; }
-#bar button { padding: 4px 10px; font-size: 13px; }
-#bar select { width: auto; padding: 4px 6px; font-size: 13px; background: var(--panel2); }
-#bar label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
-
-/* полный экран: панель прячется вверху, как у удалённого рабочего стола */
-body.fs #bar { position: fixed; top: 0; left: 50%; transform: translate(-50%, -100%); width: auto; max-width: 96vw; border: 1px solid var(--line2); border-top: 0; border-radius: 0 0 10px 10px; transition: transform .18s ease; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
-body.fs.bar-open #bar, body.fs.pinned #bar { transform: translate(-50%, 0); }
-#grip { display: none; }
-body.fs #grip { display: block; position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 140px; height: 6px; background: rgba(61,191,174,.55); border-radius: 0 0 6px 6px; z-index: 9; cursor: pointer; }
-body.fs.bar-open #grip, body.fs.pinned #grip { display: none; }
+html, body { overflow: hidden; }
+body { display: flex; flex-direction: column; background: var(--bg); }
+#bar { height: 54px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px; z-index: 10; user-select: none; background: var(--bg); }
+#bar .left, #bar .right { display: flex; align-items: center; gap: 8px; min-width: 0; } #bar .left { flex: 1; }
+#bar b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#bar button.iconbtn { width: 36px; height: 36px; } #bar select { width: auto; max-width: 190px; min-width: 90px; }
 #b-pin.on { color: var(--acc); }
-
-#screen { flex: 1; min-height: 0; position: relative; overflow: hidden; }
-#screen.real { overflow: auto; }
-
-#overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,10,13,.82); z-index: 20; }
-#overlay[hidden] { display: none; }
-#overlay .box { background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 24px 28px; min-width: 340px; max-width: 560px; text-align: center; display: flex; flex-direction: column; gap: 14px; align-items: center; }
-#overlay .box .spin { width: 26px; height: 26px; border-width: 3px; }
-#overlay.err .spin { display: none; }
-#ov-btns { display: flex; gap: 8px; }
-
-#drop { position: fixed; inset: 0; background: rgba(14,18,23,.80); border: 3px dashed var(--acc); display: flex; align-items: center; justify-content: center; text-align: center; z-index: 30; pointer-events: none; }
-#drop .big { font-size: 22px; margin-bottom: 6px; }
-
-#upload { position: fixed; right: 16px; bottom: 16px; width: 340px; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 10px 14px; z-index: 25; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 13px; }
-#upload .bar { height: 6px; background: var(--panel3); border-radius: 3px; margin-top: 8px; overflow: hidden; }
-#upload .bar i { display: block; height: 100%; width: 0; background: var(--acc); transition: width .2s; }
-
-.menu { position: fixed; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 5px; box-shadow: 0 12px 30px rgba(0,0,0,.5); z-index: 40; min-width: 230px; }
-.menu button { display: flex; width: 100%; background: transparent; border: 0; padding: 7px 10px; border-radius: 5px; text-align: left; }
-.menu button:hover { background: var(--panel3); }
+/* полный экран: панель прячется вверху, как у удалённого рабочего стола */
+body.fs #bar { position: fixed; top: 0; left: 50%; transform: translate(-50%, -110%); max-width: 96vw; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; transition: transform .18s ease; box-shadow: 0 8px 26px rgba(30,35,42,.25); }
+body.fs.bar-open #bar, body.fs.pinned #bar { transform: translate(-50%, 0); }
+#grip { display: none; } body.fs #grip { display: block; position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 140px; height: 5px; background: var(--acc); opacity: .6; border-radius: 0 0 6px 6px; z-index: 9; cursor: pointer; }
+body.fs.bar-open #grip, body.fs.pinned #grip { display: none; }
+#screen { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #000; } #screen.real { overflow: auto; }
+#overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(243,244,244,.8); z-index: 20; animation: fade .16s ease; }
+#overlay .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 30px; min-width: 320px; max-width: 560px; text-align: center; display: flex; flex-direction: column; gap: 14px; align-items: center; box-shadow: 0 18px 50px rgba(30,35,42,.16); }
+#overlay .box .spin { width: 24px; height: 24px; } #overlay.bad .spin { display: none; } #ov-btns { display: flex; gap: 8px; } #ov-btns:empty { display: none; }
+#stall { display: flex; align-items: center; gap: 12px; flex: none; margin: 0 12px 10px; } #stall span { flex: 1; }
+#upload { position: fixed; right: 16px; bottom: 16px; width: 340px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; z-index: 25; box-shadow: 0 10px 30px rgba(30,35,42,.18); font-size: 13px; }
+#upload .bar { height: 6px; background: var(--sel); border-radius: 3px; margin-top: 8px; overflow: hidden; } #upload .bar i { display: block; height: 100%; width: 0; background: var(--acc); transition: width .2s; }

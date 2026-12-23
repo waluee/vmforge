@@ -34,5 +34,10 @@
     if (m.event) (handlers[m.event] || []).forEach(fn => { try { fn(m); } catch (err) { console.error(err); } });
   });
 
+  // ошибки страниц попадают в журнал программы
+  const report = text => { if (wv) rpc('pageError', { text: location.pathname + ': ' + text }).catch(() => {}); };
+  window.addEventListener('error', e => report(`${e.message} (${e.filename}:${e.lineno})`));
+  window.addEventListener('unhandledrejection', e => { if (!(e.reason instanceof BridgeError)) report(String((e.reason && e.reason.stack) || e.reason)); });
+
   window.Bridge = { rpc, on, available: !!wv, BridgeError };
 })();
