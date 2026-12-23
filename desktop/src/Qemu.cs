@@ -27,6 +27,17 @@ public static class Qemu
     public static string Img(Settings s) => Path.Combine(Need(s), "qemu-img.exe");
     static string Need(Settings s) => Dir(s) ?? throw new VmfException("QEMU не найден. Установите QEMU для Windows или укажите его папку в настройках.");
 
+    /// <summary>
+    /// Ускоритель. kernel-irqchip вручную не задаём: с kernel-irqchip=off Windows при нескольких ядрах
+    /// зависает на логотипе загрузки, а нужный режим QEMU 11 выбирает сам по версии Windows этого ПК.
+    /// </summary>
+    public static string[] AccelArgs(Settings s) => s.Accel switch
+    {
+        "whpx" => new[] { "-accel", "whpx" },
+        "tcg" => new[] { "-accel", "tcg,thread=multi" },
+        _ => new[] { "-accel", "whpx", "-accel", "tcg,thread=multi" },
+    };
+
     /// <summary>Прошивка UEFI (код). Файл переменных создаётся пустым: OVMF сам его инициализирует.</summary>
     public static string UefiCode(Settings s)
     {

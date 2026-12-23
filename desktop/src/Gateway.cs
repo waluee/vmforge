@@ -28,6 +28,7 @@ public sealed class Gateway
     public bool ShareOn { get; private set; }
     public string Accel { get; private set; } = "";
     bool downloading;
+    string lastLogged;
 
     public Gateway(Settings s, Engine e, Action<string, object> emit) { S = s; engine = e; this.emit = emit; LoadState(); }
 
@@ -68,6 +69,14 @@ public sealed class Gateway
     }
 
     string Dir => Path.Combine(engine.Root, "gateway");
+    public string DirPath => Dir;
+
+    /// <summary>Адреса VPN-серверов — чтобы вычеркнуть их из выгружаемого журнала.</summary>
+    public List<string> ServerHosts()
+    {
+        try { return File.ReadAllLines(Path.Combine(Seed, "vmforge", "servers.list")).Where(l => !l.StartsWith('#')).Select(l => l.Split(' ')[0].Trim()).Where(x => x.Length > 0).Distinct().ToList(); }
+        catch { return new(); }
+    }
     string Seed => Path.Combine(Dir, "seed");
     string DiskFile => Path.Combine(Dir, "gw.qcow2");
     string Serial => Path.Combine(Dir, "serial.log");
@@ -83,6 +92,11 @@ public sealed class Gateway
     public object View()
     {
         var (state, msg) = ParseSerial();
+        if (Running && msg != lastLogged)
+        {
+            lastLogged = msg;
+            if (state == "error") Log.Error("gateway", msg); else Log.Info("gateway", msg);
+        }
         return new
         {
             running = Running, configured = Configured, imageReady = File.Exists(Image) || File.Exists(BundledImage), downloading,
@@ -111,7 +125,7 @@ public sealed class Gateway
         catch { return ("booting", "Загрузка…"); }
     }
 
-    public string Log(int maxLines = 200)
+    public string ConsoleText(int maxLines = 200)
     {
         try
         {
@@ -244,14 +258,8 @@ public sealed class Gateway
         if (!File.Exists(DiskFile)) await Qemu.RunImg(S, "create", "-q", "-f", "qcow2", "-b", Image, "-F", "qcow2", DiskFile, "4G");
         var hub = engine.Hub;
         info = new RunInfo { Started = DateTime.Now, QmpPort = Qemu.FreeTcpPort(), NetPort = Qemu.FreeUdpPort() };
-        var accel = S.Accel switch
-        {
-            "whpx" => new[] { "-accel", "whpx,kernel-irqchip=off" },
-            "tcg" => new[] { "-accel", "tcg" },
-            _ => new[] { "-accel", "whpx,kernel-irqchip=off", "-accel", "tcg" },
-        };
         var args = new List<string> { "-name", "vmforge-gw", "-machine", "q35" };
-        args.AddRange(accel);
+        args.AddRange(Qemu.AccelArgs(S));
         args.AddRange(new[]
         {
             "-cpu", string.IsNullOrWhiteSpace(S.CpuModel) ? "max" : S.CpuModel.Trim(), "-m", memory.ToString(), "-smp", cores.ToString(),
@@ -266,7 +274,9 @@ public sealed class Gateway
         var psi = new ProcessStartInfo(Qemu.System(S)) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = Dir };
         foreach (var a in args) psi.ArgumentList.Add(a);
         var log = Path.Combine(Dir, "qemu.log");
-        File.WriteAllText(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] gateway start\n");
+        File.WriteAllText(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] qemu-system-x86_64 {string.Join(' ', args)}\n");
+        try { File.Delete(Serial); } catch { }
+        Log.Info("gateway", "запуск шлюза");
         hub.Attach(info.NetPort, "gateway", true);
         proc = Process.Start(psi)!;
         info.Pid = proc.Id;
@@ -286,6 +296,7 @@ public sealed class Gateway
             await Task.Delay(300);
             throw new VmfException("Шлюз не запустился: " + Engine.LastLog(log));
         }
+        Log.Info("gateway", $"QEMU запущен, pid {p.Id}, ускорение {Accel}");
         File.WriteAllText(RunFile, JsonSerializer.Serialize(info));
         emit("gateway", View());
     }
@@ -295,6 +306,7 @@ public sealed class Gateway
         if (p != proc) return;
         if (info != null) engine.Hub.Detach(info.NetPort);
         qmp?.Dispose(); qmp = null; proc = null;
+        Log.Info("gateway", "шлюз остановлен");
         try { File.Delete(RunFile); } catch { }
         emit("gateway", View());
     }

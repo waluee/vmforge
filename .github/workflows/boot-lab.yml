@@ -6,32 +6,29 @@ concurrency: { group: boot-lab, cancel-in-progress: true }
 permissions:
   contents: read
 jobs:
-  boot:
+  e2e:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        v: [off4, def4, off1, def1, def4host, tcg4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v4
-      - name: WHPX
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '10.0.x' }
+      - name: Установка образа, клон, агент
         shell: pwsh
         run: |
-          (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
-          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled | Format-List
-          Get-CimInstance Win32_OptionalFeature | Where-Object Name -match 'Hyper' | Select-Object Name, InstallState | Format-Table
-          try { Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart | Format-List } catch { "$_" }
-      - name: Boot
-        shell: pwsh
-        run: |
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Free
+          New-Item -ItemType Directory C:\lab | Out-Null
           $u = (Select-String installer/vmforge.iss -Pattern '#define QemuUrl "([^"]+)"').Matches[0].Groups[1].Value
-          curl.exe -fsSL -A VMForge-CI -o qs.exe $u
-          & "$env:ProgramFiles\7-Zip\7z.exe" x -y -bd qs.exe -oq | Out-Null
-          curl.exe -fsSL -A VMForge-CI -o win.iso "https://go.microsoft.com/fwlink/?linkid=2289029&clcid=0x409&culture=en-us&country=us"
-          Get-Item win.iso | Select-Object Length
-          python .github/lab/boot.py "$PWD\q" "$PWD\win.iso" "$PWD\out" ${{ matrix.v }}
+          $v = (Select-String installer/vmforge.iss -Pattern '#define VirtioUrl "([^"]+)"').Matches[0].Groups[1].Value
+          curl.exe -fsSL --parallel -A VMForge-CI -o qs.exe $u -o C:\lab\virtio.iso $v -o C:\lab\win.iso "https://go.microsoft.com/fwlink/?linkid=2289029&clcid=0x409&culture=en-us&country=us"
+          & "$env:ProgramFiles\7-Zip\7z.exe" x -y -bd qs.exe -oC:\lab\q | Out-Null
+          node .github/lab/e2e/spec.js C:\lab\win.iso C:\lab\virtio.iso C:\lab\spec.json; if ($LASTEXITCODE) { throw 'spec' }
+          dotnet run -c Release --project .github/lab/e2e -- C:\lab\spec.json "$PWD\out" C:\lab\q C:\lab\lib
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'out-${{ matrix.os }}-${{ matrix.v }}', path: out }
+        with: { name: 'e2e-${{ matrix.os }}', path: out }

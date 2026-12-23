@@ -231,7 +231,8 @@ ip route replace local 0.0.0.0/0 dev lo table 100
 nft -f /etc/vmforge/nft.conf || { log "ERROR: nft отклонил правила"; nft flush ruleset; nft add table inet vmforge; nft add chain inet vmforge f '{ type filter hook forward priority 0; policy drop; }'; exit 1; }
 
 # xray (скачивается один раз; на это время шлюзу временно открыт выход наружу — ВМ он не даётся)
-if [ ! -x /usr/local/bin/xray ]; then
+CUR=$(/usr/local/bin/xray version 2>/dev/null | awk 'NR==1 {print "v"$2}')
+if [ ! -x /usr/local/bin/xray ] || { [ "$XRAY_VERSION" != latest ] && [ "$CUR" != "v\${XRAY_VERSION#v}" ]; }; then
   log "загрузка xray $XRAY_VERSION…"
   nft insert rule inet vmforge output oifname "$WAN" accept
   if [ "$XRAY_VERSION" = latest ]; then U=https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip

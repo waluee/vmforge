@@ -46,6 +46,8 @@ public sealed class VmRecord
     [JsonIgnore] public string CfgDir => Path.Combine(DirPath, Kind == "template" ? "vmftools" : "vmforge");
     [JsonIgnore] public string RunFile => Path.Combine(DirPath, "run.json");
     [JsonIgnore] public string LogFile => Path.Combine(DirPath, "qemu.log");
+    [JsonIgnore] public string PrevLogFile => Path.Combine(DirPath, "qemu.prev.log");
+    [JsonIgnore] public string StallShot => Path.Combine(DirPath, "stall.png");
 
     static readonly JsonSerializerOptions Opt = new() { WriteIndented = true };
 
