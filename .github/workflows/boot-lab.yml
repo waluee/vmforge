@@ -1,0 +1,35 @@
+name: Boot lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  boot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: WHPX
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled | Format-List
+          Get-CimInstance Win32_OptionalFeature | Where-Object Name -match 'Hyper' | Select-Object Name, InstallState | Format-Table
+          try { Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart | Format-List } catch { "$_" }
+      - name: Boot
+        shell: pwsh
+        run: |
+          $u = (Select-String installer/vmforge.iss -Pattern '#define QemuUrl "([^"]+)"').Matches[0].Groups[1].Value
+          curl.exe -fsSL -A VMForge-CI -o qs.exe $u
+          & "$env:ProgramFiles\7-Zip\7z.exe" x -y -bd qs.exe -oq | Out-Null
+          curl.exe -fsSL -A VMForge-CI -o win.iso "https://go.microsoft.com/fwlink/?linkid=2289029&clcid=0x409&culture=en-us&country=us"
+          Get-Item win.iso | Select-Object Length
+          python .github/lab/boot.py "$PWD\q" "$PWD\win.iso" "$PWD\out" off4 def4 off1 def1 def4host tcg4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'out-${{ matrix.os }}', path: out }
