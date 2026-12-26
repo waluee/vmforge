@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -448,7 +449,7 @@ public sealed class Engine : IDisposable
         if (run.Accel == "tcg" && S.Accel == "auto") Log.Warn("vm:" + r.Id, "WHPX недоступен, машина работает без ускорения: " + LastLog(r.LogFile));
         File.WriteAllText(r.RunFile, JsonSerializer.Serialize(ri));
         r.LastStart = DateTime.Now;
-        r.Saved = false;
+        bool woke = r.Saved; r.Saved = false;
         r.Save();
         if (r.Kind == "template")
         {
@@ -458,6 +459,7 @@ public sealed class Engine : IDisposable
         Log.Event($"«{r.Name}» запущена");
         emit("library", null);
         if (r.Kind == "vm" && video == "virtio" && !r.VideoReady) _ = EnsureDisplay(run);
+        if (woke && video == "virtio") _ = WakeDisplay(run);
         if (r.GrowPending) _ = GrowPartition(run);
         if (r.Kind == "vm") _ = Dev.Restore(r.Id);
         return run;
@@ -489,11 +491,29 @@ public sealed class Engine : IDisposable
         else if (video == "std") args[i] = $"VGA,vgamem_mb=64,xres={w},yres={h}";
     }
 
+    [DllImport("winmm")] static extern int waveOutGetNumDevs();
+
     static string[] SoundArgs(VmRecord r) => new[]
     {
-        "-audiodev", "dsound,id=snd0,out.buffer-length=60000,in.buffer-length=60000",
+        // без звуковых устройств на ПК QEMU с dsound не запускается вовсе; карта в машине остаётся, но молчит
+        "-audiodev", waveOutGetNumDevs() > 0 ? "dsound,id=snd0,out.buffer-length=60000,in.buffer-length=60000" : "none,id=snd0",
         "-device", "ich9-intel-hda,id=hda0", "-device", (r.Mic ? "hda-duplex" : "hda-output") + ",bus=hda0.0,audiodev=snd0",
     };
+
+    /// <summary>После пробуждения служба размера экрана иногда не слышит драйвер, поэтому запускаем её заново.</summary>
+    async Task WakeDisplay(Running run)
+    {
+        var id = run.Rec.Id;
+        for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromMinutes(5) && Run(id) == run; await Task.Delay(1500))
+            try
+            {
+                using var q = await Qga.Open(run, 3000);
+                await GuestDisplay.Restart(q);
+                Log.Info("vm:" + id, "Экран: служба размера запущена заново после пробуждения");
+                emit("display", new { id, state = "woke" }); return;
+            }
+            catch (Exception e) { if (!e.Message.StartsWith("Агент")) Log.Warn("vm:" + id, "Экран: " + e.Message); }
+    }
 
     /// <summary>Доставить драйвер экрана в уже созданную машину, как только в ней отвечает агент.</summary>
     async Task EnsureDisplay(Running run)
@@ -771,7 +791,10 @@ public sealed class Engine : IDisposable
         var run = Run(id) ?? throw new VmfException("Машина выключена");
         switch (action)
         {
-            case "shutdown": await run.Qmp.Exec("system_powerdown"); break;
+            case "shutdown":
+                await run.Qmp.Exec("system_powerdown");
+                _ = Task.Run(async () => { await Task.Delay(12000); await AskOff(run, false); });
+                break;
             case "reset":
                 await run.Qmp.Exec("system_reset");   // дальше сработает перезапуск в OnExit
                 break;
@@ -800,11 +823,24 @@ public sealed class Engine : IDisposable
         try
         {
             using var q = await Qga.Open(run, 3000);
-            var (code, text) = await q.Shell("$r = (powercfg.exe /hibernate on 2>&1 | Out-String); if ($LASTEXITCODE) { $r; exit 1 }; Start-Process shutdown.exe -ArgumentList '/h', '/f' -WindowStyle Hidden; 'ok'", 30000);
+            // вместе с гибернацией Windows включает «быстрый запуск»: обычное выключение тогда запоминает железо,
+            // и после смены памяти или видео машина могла бы не загрузиться
+            var (code, text) = await q.Shell("$r = (powercfg.exe /hibernate on 2>&1 | Out-String); if ($LASTEXITCODE) { $r; exit 1 }; Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' HiberbootEnabled 0 -Type DWord; Start-Process shutdown.exe -ArgumentList '/h', '/f' -WindowStyle Hidden; 'ok'", 30000);
             if (code != 0) throw new VmfException("Windows в машине не поддержала сохранение: " + text);
         }
         catch (IOException) { }          // машина уже засыпает
         catch { run.Saving = false; emit("library", null); throw; }
+    }
+
+    /// <summary>
+    /// Windows с погашенным экраном тратит нажатие кнопки питания на пробуждение и не выключается,
+    /// поэтому следом о выключении просит агент. force — закрыть и программы с несохранёнными данными.
+    /// </summary>
+    async Task AskOff(Running run, bool force)
+    {
+        if (run.Proc.HasExited || run.Status != "running") return;
+        try { using var q = await Qga.Open(run, 3000); await q.Shell($"shutdown.exe /s /t 0{(force ? " /f" : "")}", 10000); }
+        catch (Exception e) { Log.Info("vm:" + run.Rec.Id, "просьба о выключении: " + e.Message); }
     }
 
     /// <summary>Сохранить машину, а если не вышло — выключить. true — процесс QEMU завершился.</summary>
@@ -817,7 +853,15 @@ public sealed class Engine : IDisposable
             catch (Exception e) { Log.Warn("vm:" + run.Rec.Id, "сохранение: " + e.Message); }
         }
         try { await run.Qmp.Exec("system_powerdown", null, 3000); } catch { }
-        while (sw.ElapsedMilliseconds < timeoutMs) { if (run.Proc.HasExited) return true; await Task.Delay(300); }
+        long from = sw.ElapsedMilliseconds, left = timeoutMs - from; int asked = 0;
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (run.Proc.HasExited) return true;
+            long gone = sw.ElapsedMilliseconds - from;
+            if (asked == 0 && gone > Math.Min(12000, left / 3)) { asked = 1; await AskOff(run, false); }
+            if (asked == 1 && gone > left * 2 / 3) { asked = 2; await AskOff(run, true); }
+            await Task.Delay(300);
+        }
         return run.Proc.HasExited;
     }
 
@@ -874,6 +918,25 @@ public sealed class Engine : IDisposable
 
     public async Task<int> DiskGb(string id) => (int)((JsonNode.Parse(await Qemu.RunImg(S, "info", "-U", "--output=json", Get(id).Disk))?["virtual-size"]?.GetValue<long>() ?? 0) >> 30);
 
+    // Установщик Windows 11 кладёт раздел восстановления сразу за C:, и он не даёт C: расти.
+    // reagentc /disable переносит среду восстановления на C:, после этого пустой раздел можно убрать.
+    const string GrowScript = """
+        $ErrorActionPreference = 'Stop'
+        Update-HostStorageCache
+        $c = Get-Partition -DriveLetter C; $n = $c.DiskNumber
+        $next = @(Get-Partition -DiskNumber $n | Where-Object Offset -gt $c.Offset | Sort-Object Offset)
+        if ($next.Count -eq 1 -and $next[0].GptType -eq '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}') {
+          $ErrorActionPreference = 'Continue'; reagentc.exe /disable 2>&1 | Out-Null; $ErrorActionPreference = 'Stop'
+          Remove-Partition -DiskNumber $n -PartitionNumber $next[0].PartitionNumber -Confirm:$false
+        } elseif ($next.Count) { 'за диском C: есть другой раздел'; exit 1 }
+        $m = (Get-PartitionSupportedSize -DriveLetter C).SizeMax
+        if ($m -gt $c.Size + 64MB) { Resize-Partition -DriveLetter C -Size $m }
+        $ErrorActionPreference = 'Continue'; reagentc.exe /enable 2>&1 | Out-Null
+        $free = (Get-Disk -Number $n).Size - (Get-Partition -DriveLetter C).Offset - (Get-Partition -DriveLetter C).Size
+        if ($free -gt 1GB) { "осталось не занято $([math]::Round($free / 1GB)) ГБ"; exit 1 }
+        'ok'
+        """;
+
     async Task GrowPartition(Running run)
     {
         var id = run.Rec.Id;
@@ -881,7 +944,7 @@ public sealed class Engine : IDisposable
             try
             {
                 using var q = await Qga.Open(run, 4000);
-                var (code, text) = await q.Shell("$ErrorActionPreference='Stop'; $m=(Get-PartitionSupportedSize -DriveLetter C).SizeMax; if ($m -gt (Get-Partition -DriveLetter C).Size + 64MB) { Resize-Partition -DriveLetter C -Size $m }; 'ok'", 90000);
+                var (code, text) = await q.Shell(GrowScript, 90000);
                 if (code != 0) { Log.Warn("vm:" + id, "раздел C: не расширен: " + text); return; }
                 var r = Get(id); r.GrowPending = false; r.Save(); Log.Event($"«{r.Name}»: диск C: расширен"); return;
             }

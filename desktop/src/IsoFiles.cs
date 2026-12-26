@@ -2,7 +2,7 @@ using System.Text;
 
 namespace VMForge.Desktop;
 
-/// <summary>Чтение отдельных файлов из ISO с длинными именами (Joliet) без монтирования.</summary>
+/// <summary>Чтение отдельных файлов из ISO без монтирования. Длинные имена: Joliet, Rock Ridge или ISO 9660:1999.</summary>
 public static class IsoFiles
 {
     const int Sec = 2048;
@@ -18,14 +18,25 @@ public static class IsoFiles
             fs.ReadExactly(b);
             return b;
         }
-        byte[] root = null;
+        byte[] root = null; bool joliet = false;
         for (int i = 16; i < 48; i++)
         {
             var d = Rd(i, Sec);
             if (Encoding.ASCII.GetString(d, 1, 5) != "CD001" || d[0] == 255) break;
-            if (d[0] == 2 && d[88] == '%' && d[89] == '/') { root = d[156..190]; break; }
+            if (d[0] == 1) root ??= d[156..190];
+            if (d[0] == 2 && d[88] == '%' && d[89] == '/') { root = d[156..190]; joliet = true; break; }
         }
-        if (root == null) throw new VmfException("В ISO нет длинных имён файлов (Joliet)");
+        if (root == null) throw new VmfException("Это не ISO");
+
+        string Name(byte[] b, int p, int n, int k)
+        {
+            if (joliet) return Encoding.BigEndianUnicode.GetString(b, p + 33, k).Split(';')[0];
+            // Rock Ridge хранит настоящее имя в поле NM после обычного
+            var nm = "";
+            for (int q = p + 33 + k + (k % 2 == 0 ? 1 : 0); q + 4 <= p + n && b[q + 2] >= 4 && q + b[q + 2] <= p + n; q += b[q + 2])
+                if (b[q] == 'N' && b[q + 1] == 'M' && b[q + 2] > 5) nm += Encoding.UTF8.GetString(b, q + 5, b[q + 2] - 5);
+            return nm != "" ? nm : Encoding.ASCII.GetString(b, p + 33, k).Split(';')[0].TrimEnd('.');
+        }
 
         Dictionary<string, (uint lba, uint len, bool dir)> List(uint lba, uint len)
         {
@@ -36,7 +47,7 @@ public static class IsoFiles
                 if (n == 0) { p = (p / Sec + 1) * Sec; continue; }      // запись не переходит через границу сектора
                 if (n < 34 || p + n > b.Length) break;
                 int k = b[p + 32];
-                if (k > 1) res[Encoding.BigEndianUnicode.GetString(b, p + 33, k).Split(';')[0]] = (BitConverter.ToUInt32(b, p + 2), BitConverter.ToUInt32(b, p + 10), (b[p + 25] & 2) != 0);
+                if (k > 1 || k == 1 && b[p + 33] > 1) res[Name(b, p, n, k)] = (BitConverter.ToUInt32(b, p + 2), BitConverter.ToUInt32(b, p + 10), (b[p + 25] & 2) != 0);
                 p += n;
             }
             return res;

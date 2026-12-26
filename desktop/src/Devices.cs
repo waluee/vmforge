@@ -98,7 +98,7 @@ public sealed class Devices : IDisposable
                     await run.Qmp.Exec("chardev-add", new { id = q, backend = new { type = "socket", data = new { addr = new { type = "inet", data = new { host = "127.0.0.1", port = tcp.ToString() } }, server = true, wait = false } } });
                     await run.Qmp.Exec("device_add", new { driver = "usb-serial", id = "d" + q, chardev = q, bus = "xhci.0" });
                     run.Info.Serial.Add(new SerialSlot { Port = tcp, Usb = true }); engine.SaveRun(run);
-                    note = "Если порта в машине не видно, выключите её и запустите снова: он станет встроенным и заработает без драйвера.";
+                    note = "Подключённому на ходу порту в Windows нужен драйвер FTDI. Чтобы обойтись без него, выключите машину и запустите снова: порт станет встроенным.";
                 }
                 var b = new SerialBridge(port, S.Baud.TryGetValue(id, out var bd) ? bd : 115200, tcp, () => _ = Lost(id));
                 com[id] = (vm, b);

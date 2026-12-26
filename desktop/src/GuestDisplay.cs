@@ -67,6 +67,8 @@ public static class GuestDisplay
         return new(S("dev") != "", S("driver") == "VioGpuDod", S("cursor") == "1", S("service") != "" && S("running") == "Running", S("user") == "true", int.TryParse(S("build"), out var b) ? b : 0, j.ToJsonString());
     }
 
+    public static Task Restart(Qga q) => q.Shell("$s = Get-CimInstance Win32_Service | Where-Object { $_.PathName -like '*vgpusrv*' } | Select-Object -First 1; if ($s) { Stop-Service $s.Name -Force; Stop-Process -Name viogpuap -Force -ErrorAction SilentlyContinue; Start-Service $s.Name }", 30000);
+
     public static async Task<State> Look(Qga q) => Parse((await q.Shell(Check + "\nOut-State")).text);
 
     public static async Task<State> Install(Qga q, string iso, int build, int dpi)

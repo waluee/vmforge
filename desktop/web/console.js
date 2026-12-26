@@ -112,10 +112,16 @@ function applyScale() {
 (function watchDpr() {
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { applyScale(); watchDpr(); }, { once: true });
 })();
+// Windows могла пропустить просьбу о размере (только что вошла или проснулась): повторяем, пока не совпадёт, но не бесконечно
+let sizeTries = 0;
+addEventListener('resize', () => { sizeTries = 0; });
+setInterval(() => { if (rfb && rfb.resizeSession && !document.hidden && sizeTries < 8) { sizeTries++; rfb.retryRemoteResize(); } }, 3000);
 on('display', m => {
+  sizeTries = 0;
   if (!info || m.id !== info.id) return;
   if (m.state === 'install') toast('Настраиваю экран: картинка моргнёт один раз');
   else if (m.state === 'ready') { toast('Экран настроен: размер по окну, курсор без задержки'); setTimeout(applyScale, 1500); }
+  else if (m.state === 'woke') setTimeout(applyScale, 800);
   else toast('Драйвер экрана не установился, размер по окну не подстраивается. Подробности в журнале.', true);
 });
 

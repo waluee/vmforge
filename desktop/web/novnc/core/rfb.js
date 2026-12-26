@@ -797,7 +797,18 @@ export default class RFB extends EventTargetMixin {
 
     // Requests a change of remote desktop size. This message is an extension
     // and may only be sent if we have received an ExtendedDesktopSize message
-    _requestRemoteResize() {
+    // VMForge: повторить пропущенную гостем просьбу. QEMU не передаёт тот же размер дважды,
+    // поэтому сначала просим на две строки меньше, следом — точный.
+    retryRemoteResize() {
+        if (this._pendingRemoteResize || this._viewOnly) { return; }
+        this._requestRemoteResize(2);
+        if (this._lastNudge) {
+            this._lastNudge = false;
+            setTimeout(() => { this._pendingRemoteResize = false; this._requestRemoteResize(); }, 400);
+        }
+    }
+
+    _requestRemoteResize(less = 0) {
         if (!this._resizeSession) {
             return;
         }
@@ -833,6 +844,7 @@ export default class RFB extends EventTargetMixin {
             return;
         }
 
+        if (less) { size.h -= less; this._lastNudge = true; }
         this._pendingRemoteResize = true;
         this._lastResize = Date.now();
         RFB.messages.setDesktopSize(this._sock,
