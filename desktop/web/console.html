@@ -6,7 +6,7 @@
   <link rel="stylesheet" href="/editor/css/theme.css">
   <link rel="stylesheet" href="console.css">
 </head>
-<body data-mode="vms">
+<body data-mood="on">
   <div id="bar">
     <div class="left">
       <button id="b-back" class="iconbtn" data-i="back" type="button" title="Вернуться к списку (машина продолжит работать)"></button>
@@ -14,10 +14,10 @@
       <b id="title">…</b>
     </div>
     <div class="right">
-      <select id="scale" title="Как показывать экран машины">
-        <option value="fit">Вписать в окно</option>
-        <option value="real">1:1</option>
-        <option value="remote">Разрешение по окну</option>
+      <select id="scale" title="Экран по окну: машина сама меняет разрешение, картинка чёткая">
+        <option value="remote">Экран по окну</option>
+        <option value="fit">Растянуть картинку</option>
+        <option value="real">1:1 с прокруткой</option>
       </select>
       <select id="clip" title="Общий буфер обмена">
         <option value="both">Буфер: ПК ↔ ВМ</option>

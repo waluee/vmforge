@@ -232,7 +232,6 @@ function go(page, extra = {}) {
 /* ============================================================ страницы */
 function renderPage() {
   items = []; refreshers = [];
-  document.body.dataset.mode = { host: 'gateway', vpn: 'gateway', tpl: 'tpls', profile: 'profiles' }[view.page] || 'common';
   const main = $('#main'); main.innerHTML = '';
   const page = h('div', { class: 'page' });
   main.append(page);
@@ -249,28 +248,28 @@ function pageHead(title, lead, ...acts) {
 function diagramSvg() {
   const H = k => getH(ws, k);
   const n = ws.profiles.length, obs = ws.vpn.outbounds.map(o => obTag(ws, o));
-  const vms = ws.profiles.slice(0, 4).map((p, i) => `<g transform="translate(20,${28 + i * 46})"><rect width="190" height="36" rx="6" fill="#ffffff" stroke="#c6cace"/><text x="12" y="15" fill="#22252a" font-size="12">${xmlE(String(getP(ws, p, 'name')).slice(0, 26))}</text><text x="12" y="29" fill="#646a72" font-size="11">${xmlE(getP(ws, p, 'ip'))} → ${xmlE(getP(ws, p, 'outbound') || '—')}</text></g>`).join('');
-  const more = n > 4 ? `<text x="115" y="${28 + 4 * 46 + 12}" fill="#858b93" font-size="11" text-anchor="middle">… и ещё ${n - 4}</text>` : '';
+  const vms = ws.profiles.slice(0, 4).map((p, i) => `<g transform="translate(20,${28 + i * 46})"><rect width="190" height="36" rx="6" fill="var(--card)" stroke="var(--line2)"/><text x="12" y="15" fill="var(--ink)" font-size="12">${xmlE(String(getP(ws, p, 'name')).slice(0, 26))}</text><text x="12" y="29" fill="var(--muted)" font-size="11">${xmlE(getP(ws, p, 'ip'))} → ${xmlE(getP(ws, p, 'outbound') || '—')}</text></g>`).join('');
+  const more = n > 4 ? `<text x="115" y="${28 + 4 * 46 + 12}" fill="var(--faint)" font-size="11" text-anchor="middle">… и ещё ${n - 4}</text>` : '';
   const h0 = Math.max(4, Math.min(n, 4)) * 46 + 50;
   const cy = h0 / 2;
-  const servers = (obs.length ? obs : ['нет серверов']).slice(0, 4).map((t, i, a) => { const y = cy - (a.length - 1) * 22 + i * 44; return `<g><rect x="760" y="${y - 16}" width="150" height="32" rx="6" fill="#ffffff" stroke="${obs.length ? '#a8482a' : '#b3352c'}"/><text x="835" y="${y + 4}" fill="#22252a" font-size="12" text-anchor="middle">VLESS · ${xmlE(t).slice(0, 14)}</text><line x1="700" y1="${cy}" x2="760" y2="${y}" stroke="#a8482a" stroke-width="1.5"/></g>`; }).join('');
+  const servers = (obs.length ? obs : ['нет серверов']).slice(0, 4).map((t, i, a) => { const y = cy - (a.length - 1) * 22 + i * 44; return `<g><rect x="760" y="${y - 16}" width="150" height="32" rx="6" fill="var(--card)" stroke="${obs.length ? 'var(--acc)' : 'var(--err)'}"/><text x="835" y="${y + 4}" fill="var(--ink)" font-size="12" text-anchor="middle">VLESS · ${xmlE(t).slice(0, 14)}</text><line x1="700" y1="${cy}" x2="760" y2="${y}" stroke="var(--acc)" stroke-width="1.5"/></g>`; }).join('');
   return svgEl(`<svg class="diagram" viewBox="0 0 930 ${h0}" xmlns="http://www.w3.org/2000/svg">
-    <rect x="232" y="14" width="140" height="${h0 - 28}" rx="8" fill="rgba(168,72,42,.06)" stroke="#a8482a" stroke-dasharray="4 4"/>
-    <text x="302" y="34" fill="#a8482a" font-size="13" text-anchor="middle" font-weight="600">Внутренняя сеть</text>
-    <text x="302" y="52" fill="#646a72" font-size="11" text-anchor="middle">${xmlE(H('subnet'))}.0/24</text>
-    <text x="302" y="${h0 - 40}" fill="#858b93" font-size="10.5" text-anchor="middle">без выхода</text>
-    <text x="302" y="${h0 - 26}" fill="#858b93" font-size="10.5" text-anchor="middle">наружу</text>
-    ${ws.profiles.slice(0, 4).map((p, i) => `<line x1="210" y1="${46 + i * 46}" x2="232" y2="${46 + i * 46}" stroke="#c6cace" stroke-width="2"/>`).join('')}
+    <rect x="232" y="14" width="140" height="${h0 - 28}" rx="8" fill="var(--sel)" stroke="var(--acc)" stroke-dasharray="4 4"/>
+    <text x="302" y="34" fill="var(--acc)" font-size="13" text-anchor="middle" font-weight="600">Внутренняя сеть</text>
+    <text x="302" y="52" fill="var(--muted)" font-size="11" text-anchor="middle">${xmlE(H('subnet'))}.0/24</text>
+    <text x="302" y="${h0 - 40}" fill="var(--faint)" font-size="10.5" text-anchor="middle">без выхода</text>
+    <text x="302" y="${h0 - 26}" fill="var(--faint)" font-size="10.5" text-anchor="middle">наружу</text>
+    ${ws.profiles.slice(0, 4).map((p, i) => `<line x1="210" y1="${46 + i * 46}" x2="232" y2="${46 + i * 46}" stroke="var(--line2)" stroke-width="2"/>`).join('')}
     ${vms}${more}
-    <line x1="372" y1="${cy}" x2="420" y2="${cy}" stroke="#c6cace" stroke-width="2"/>
-    <rect x="420" y="${cy - 48}" width="190" height="96" rx="8" fill="#ffffff" stroke="#a8482a"/>
-    <text x="515" y="${cy - 26}" fill="#22252a" font-size="13" text-anchor="middle" font-weight="600">VPN-шлюз (Linux-ВМ)</text>
-    <text x="515" y="${cy - 8}" fill="#646a72" font-size="11" text-anchor="middle">xray TPROXY · DHCP</text>
-    <text x="515" y="${cy + 9}" fill="#646a72" font-size="11" text-anchor="middle">маршрутизации нет</text>
-    <text x="515" y="${cy + 26}" fill="#646a72" font-size="11" text-anchor="middle">наружу — только к VLESS</text>
-    <text x="515" y="${cy + 41}" fill="#858b93" font-size="10.5" text-anchor="middle">${xmlE(H('gwIp'))}</text>
-    <line x1="610" y1="${cy}" x2="700" y2="${cy}" stroke="#a8482a" stroke-width="1.5"/>
-    <text x="655" y="${cy - 8}" fill="#858b93" font-size="10.5" text-anchor="middle">NAT этого ПК</text>
+    <line x1="372" y1="${cy}" x2="420" y2="${cy}" stroke="var(--line2)" stroke-width="2"/>
+    <rect x="420" y="${cy - 48}" width="190" height="96" rx="8" fill="var(--card)" stroke="var(--acc)"/>
+    <text x="515" y="${cy - 26}" fill="var(--ink)" font-size="13" text-anchor="middle" font-weight="600">VPN-шлюз (Linux-ВМ)</text>
+    <text x="515" y="${cy - 8}" fill="var(--muted)" font-size="11" text-anchor="middle">xray TPROXY · DHCP</text>
+    <text x="515" y="${cy + 9}" fill="var(--muted)" font-size="11" text-anchor="middle">маршрутизации нет</text>
+    <text x="515" y="${cy + 26}" fill="var(--muted)" font-size="11" text-anchor="middle">наружу — только к VLESS</text>
+    <text x="515" y="${cy + 41}" fill="var(--faint)" font-size="10.5" text-anchor="middle">${xmlE(H('gwIp'))}</text>
+    <line x1="610" y1="${cy}" x2="700" y2="${cy}" stroke="var(--acc)" stroke-width="1.5"/>
+    <text x="655" y="${cy - 8}" fill="var(--faint)" font-size="10.5" text-anchor="middle">NAT этого ПК</text>
     ${servers}
   </svg>`);
 }
@@ -359,7 +358,7 @@ function profileSummary(p) {
   const cells = [
     ['Процессор', `${cpu}`], ['Ядра / потоки', `${g('cores')} / ${g('cores') * g('threads')}`], ['Память', `${Math.round(g('memory') / 1024)} ГБ · ${g('ramMfr')}`],
     ['Система', [g('sysMfr'), g('sysProduct')].filter(Boolean).join(' ') || 'QEMU'], ['Плата', [g('boardMfr'), g('boardProduct')].filter(Boolean).join(' ') || 'QEMU'], ['BIOS', [g('biosVendor'), g('biosVersion')].filter(Boolean).join(' ') || 'EDK II'],
-    ['Диск', `${g('diskModel')} · ${g('diskBus').toUpperCase()}`], ['Видео', g('gpuName') || (g('vga') === 'std' ? 'Microsoft Basic Display' : g('vga'))], ['Сеть', `${g('nicModel')} · ${g('mac')}`],
+    ['Диск', `${g('diskModel')} · ${g('diskBus').toUpperCase()}`], ['Видео', g('gpuName') || ({ std: 'Стандартный VGA', qxl: 'QXL' }[g('vga')] || 'VirtIO GPU')], ['Сеть', `${g('nicModel')} · ${g('mac')}`],
     ['Компьютер', `${g('hostname')} · ${g('user')}`], ['Регион', `${LOCALES[g('locale')]?.label || g('locale')} · ${g('tz')}`], ['VPN-выход', `${g('outbound') || '—'} · ${g('ip')}`],
   ];
   return cells.map(([b, s]) => h('div', null, h('b', null, b), h('span', { title: s }, s)));

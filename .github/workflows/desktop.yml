@@ -83,7 +83,10 @@ jobs:
             '-machine', 'q35', '-accel', 'tcg', '-display', 'none', '-nodefaults', '-S',
             '-drive', "if=pflash,format=raw,readonly=on,file=$dir\qemu\share\edk2-x86_64-code.fd",
             '-device', 'VGA', '-device', 'qemu-xhci', '-device', 'e1000e', '-device', 'virtio-net-pci', '-device', 'virtio-serial-pci',
+            '-device', 'virtio-vga', '-device', 'usb-tablet', '-chardev', 'null,id=c0', '-device', 'isa-serial,chardev=c0', '-chardev', 'null,id=c1', '-device', 'usb-serial,chardev=c1',
+            '-audiodev', 'none,id=a0', '-device', 'ich9-intel-hda', '-device', 'hda-duplex,audiodev=a0',
             '-vnc', '127.0.0.1:50,websocket=127.0.0.1:5799')
+          if (-not ((& "$dir\qemu\qemu-system-x86_64.exe" -device help) -match 'usb-host')) { throw 'в QEMU нет usb-host' }
           Start-Sleep 6
           if ($q.HasExited) { Get-Content qerr.txt; throw 'QEMU завершился: не хватает файлов' }
           Stop-Process -Id $q.Id -Force

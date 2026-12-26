@@ -43,7 +43,7 @@ const DISCONNECT_TIMEOUT = 3;
 const DEFAULT_BACKGROUND = 'rgb(40, 40, 40)';
 
 // Minimum wait (ms) between two mouse moves
-const MOUSE_MOVE_DELAY = 17;
+const MOUSE_MOVE_DELAY = 6;   // VMForge: было 17, локальному соединению беречь трафик незачем
 
 // Wheel thresholds
 const WHEEL_STEP = 50; // Pixels needed for one step
@@ -708,6 +708,7 @@ export default class RFB extends EventTargetMixin {
     _saveExpectedClientSize() {
         this._expectedClientWidth = this._screen.clientWidth;
         this._expectedClientHeight = this._screen.clientHeight;
+        this._expectedRatio = window.devicePixelRatio;
     }
 
     _currentClientSize() {
@@ -717,7 +718,8 @@ export default class RFB extends EventTargetMixin {
     _clientHasExpectedSize() {
         const [currentWidth, currentHeight] = this._currentClientSize();
         return currentWidth == this._expectedClientWidth &&
-            currentHeight == this._expectedClientHeight;
+            currentHeight == this._expectedClientHeight &&
+            this._expectedRatio === window.devicePixelRatio;
     }
 
     // Handle browser window resizes
@@ -774,12 +776,22 @@ export default class RFB extends EventTargetMixin {
     }
 
     _updateScale() {
-        if (!this._scaleViewport) {
-            this._display.scale = 1.0;
-        } else {
-            const size = this._screenSize();
+        // VMForge: 1:1 считается в пикселях монитора, а не в пикселях CSS.
+        // Иначе при масштабе Windows 125–150 % картинка растягивается и мылится.
+        const ratio = window.devicePixelRatio || 1;
+        const size = this._screenSize();
+        const fits = this._fbWidth <= Math.ceil(size.w * ratio) + 1 &&
+                     this._fbHeight <= Math.ceil(size.h * ratio) + 1;
+        // «Разрешение по окну»: пока гость не принял размер окна, картинка вписывается
+        const near = fits && this._fbWidth > size.w * ratio - 16 &&
+                     this._fbHeight > size.h * ratio - 16;
+        if (this._scaleViewport || (this._resizeSession && !near)) {
             this._display.autoscale(size.w, size.h);
+        } else {
+            this._display.scale = 1 / ratio;
         }
+        const exact = Math.abs(this._display.scale * ratio - 1) < 0.0005;
+        this._canvas.style.imageRendering = exact ? 'pixelated' : 'auto';
         this._fixScrollbars();
     }
 
@@ -810,7 +822,11 @@ export default class RFB extends EventTargetMixin {
         }
         this._resizeTimeout = null;
 
-        const size = this._screenSize();
+        // VMForge: размер экрана гостя — в пикселях монитора; ширина кратна 8 (требование видеодрайверов)
+        const ratio = window.devicePixelRatio || 1;
+        const css = this._screenSize();
+        const size = { w: Math.max(800, Math.floor(css.w * ratio / 8) * 8),
+                       h: Math.max(600, Math.floor(css.h * ratio / 2) * 2) };
 
         // Do we actually change anything?
         if (size.w === this._fbWidth && size.h === this._fbHeight) {

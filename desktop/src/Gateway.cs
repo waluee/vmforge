@@ -27,7 +27,10 @@ public sealed class Gateway
     public string ShareDir { get; private set; } = "";
     public bool ShareOn { get; private set; }
     public string Accel { get; private set; } = "";
-    bool downloading;
+    bool downloading, wanted; int crashes; DateTime crashed;
+    readonly Uplink uplink = new();
+    public int Pid { get { try { return Running ? proc.Id : 0; } catch { return 0; } } }
+    public string Problem { get; private set; }
     string lastLogged;
 
     public Gateway(Settings s, Engine e, Action<string, object> emit) { S = s; engine = e; this.emit = emit; LoadState(); }
@@ -74,10 +77,12 @@ public sealed class Gateway
     /// <summary>Адреса VPN-серверов — чтобы вычеркнуть их из выгружаемого журнала.</summary>
     public List<string> ServerHosts()
     {
-        try { return File.ReadAllLines(Path.Combine(Seed, "vmforge", "servers.list")).Where(l => !l.StartsWith('#')).Select(l => l.Split(' ')[0].Trim()).Where(x => x.Length > 0).Distinct().ToList(); }
+        try { return File.ReadAllLines(Path.Combine(Seed, "vmforge", "servers.list")).Concat(UplinkLines().Select(l => string.Join(' ', l.Split(' ').Skip(1)))).Where(l => !l.StartsWith('#')).Select(l => l.Split(' ')[0].Trim()).Where(x => x.Length > 0).Distinct().ToList(); }
         catch { return new(); }
     }
     string Seed => Path.Combine(Dir, "seed");
+    string[] UplinkLines() { try { return File.ReadAllLines(Path.Combine(Dir, "uplink.list")); } catch { return Array.Empty<string>(); } }
+    void OpenUplink() { var l = UplinkLines(); uplink.Set(l.Skip(1), l.FirstOrDefault() ?? ""); }
     string DiskFile => Path.Combine(Dir, "gw.qcow2");
     string Serial => Path.Combine(Dir, "serial.log");
     string RunFile => Path.Combine(Dir, "run.json");
@@ -101,6 +106,7 @@ public sealed class Gateway
         {
             running = Running, configured = Configured, imageReady = File.Exists(Image) || File.Exists(BundledImage), downloading,
             state = Running ? state : "stopped", message = Running ? msg : "", accel = Running ? Accel : "",
+            problem = Problem, direct = UplinkLines().Length > 1, memory, cores,
             shareOn = ShareOn, shareRoot = engine.ShareRoot,
             netRx = Running && info != null ? engine.HubStats(info.NetPort).rx : 0, netTx = Running && info != null ? engine.HubStats(info.NetPort).tx : 0,
         };
@@ -170,6 +176,10 @@ public sealed class Gateway
         engine.IsolateGuests = isolate;
         SaveState();
 
+        // адреса серверов для прямого выхода нужны самой программе, шлюзу они не передаются
+        var up = spec.TryGetProperty("uplink", out var ul) && ul.ValueKind == JsonValueKind.Array ? ul.EnumerateArray().Select(x => x.GetString()).ToArray() : Array.Empty<string>();
+        File.WriteAllLines(Path.Combine(Dir, "uplink.list"), up);
+
         var before = Hash(Seed);
         var tmp = Seed + ".new";
         if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
@@ -190,6 +200,7 @@ public sealed class Gateway
             Directory.Move(tmp, Seed);
         }
         else Directory.Delete(tmp, true);
+        if (Running) OpenUplink();
         if (ShareOn) engine.EnsureShare(ShareDir);
         return changed;
     }
@@ -251,10 +262,12 @@ public sealed class Gateway
 
     public async Task EnsureRunning()
     {
+        wanted = true;
         if (Running) return;
         if (!Configured) throw new VmfException("Шлюз ещё не настроен");
         await EnsureImage();
         Directory.CreateDirectory(Dir);
+        OpenUplink();
         if (!File.Exists(DiskFile)) await Qemu.RunImg(S, "create", "-q", "-f", "qcow2", "-b", Image, "-F", "qcow2", DiskFile, "4G");
         var hub = engine.Hub;
         info = new RunInfo { Started = DateTime.Now, QmpPort = Qemu.FreeTcpPort(), NetPort = Qemu.FreeUdpPort() };
@@ -296,7 +309,9 @@ public sealed class Gateway
             await Task.Delay(300);
             throw new VmfException("Шлюз не запустился: " + Engine.LastLog(log));
         }
-        Log.Info("gateway", $"QEMU запущен, pid {p.Id}, ускорение {Accel}");
+        Problem = null;
+        Log.Event("Шлюз запущен");
+        Log.Info("gateway", $"QEMU, pid {p.Id}, ускорение {Accel}");
         File.WriteAllText(RunFile, JsonSerializer.Serialize(info));
         emit("gateway", View());
     }
@@ -306,10 +321,25 @@ public sealed class Gateway
         if (p != proc) return;
         if (info != null) engine.Hub.Detach(info.NetPort);
         qmp?.Dispose(); qmp = null; proc = null;
-        Log.Info("gateway", "шлюз остановлен");
+        Log.Event(wanted ? "Шлюз неожиданно остановился" : "Шлюз остановлен");
         try { File.Delete(RunFile); } catch { }
         emit("gateway", View());
+        if (wanted && engine.NeedsGateway) _ = Recover();
     }
+
+    /// <summary>Шлюз упал, пока работают машины: поднять его снова, но не бесконечно.</summary>
+    async Task Recover()
+    {
+        if (crashed < DateTime.Now.AddMinutes(-10)) crashes = 0;
+        crashed = DateTime.Now;
+        if (++crashes > 4) { Problem = "Шлюз несколько раз остановился сам. Машины без интернета, подробности в журнале."; Log.Error("gateway", Problem); emit("gateway", View()); return; }
+        await Task.Delay(2000 * crashes);
+        if (!wanted || Running) return;
+        try { await EnsureRunning(); }
+        catch (Exception e) { Log.Error("gateway", e); Problem = e.Message; emit("gateway", View()); }
+    }
+
+    public async Task Restart() { await Stop(); await EnsureRunning(); }
 
     public async Task Reattach()
     {
@@ -319,7 +349,7 @@ public sealed class Gateway
             info = JsonSerializer.Deserialize<RunInfo>(File.ReadAllText(RunFile));
             var p = Process.GetProcessById(info.Pid);
             if (!p.ProcessName.StartsWith("qemu-system", StringComparison.OrdinalIgnoreCase)) throw new Exception();
-            proc = p;
+            proc = p; wanted = true; OpenUplink();
             engine.Hub.Attach(info.NetPort, "gateway", true);
             p.EnableRaisingEvents = true;
             p.Exited += (_, _) => OnExit(p);
@@ -331,6 +361,7 @@ public sealed class Gateway
 
     public async Task Stop()
     {
+        wanted = false;
         var p = proc;
         if (p == null || p.HasExited) return;
         try { await qmp.Exec("system_powerdown", null, 3000); } catch { }

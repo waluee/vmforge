@@ -11,9 +11,9 @@ body.fs.bar-open #bar, body.fs.pinned #bar { transform: translate(-50%, 0); }
 #grip { display: none; } body.fs #grip { display: block; position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 140px; height: 5px; background: var(--acc); opacity: .6; border-radius: 0 0 6px 6px; z-index: 9; cursor: pointer; }
 body.fs.bar-open #grip, body.fs.pinned #grip { display: none; }
 #screen { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #000; } #screen.real { overflow: auto; }
-#overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(243,244,244,.8); z-index: 20; animation: fade .16s ease; }
-#overlay .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 30px; min-width: 320px; max-width: 560px; text-align: center; display: flex; flex-direction: column; gap: 14px; align-items: center; box-shadow: 0 18px 50px rgba(30,35,42,.16); }
+#overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--veil); z-index: 20; animation: fade .16s ease; }
+#overlay .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 30px; min-width: 320px; max-width: 560px; text-align: center; display: flex; flex-direction: column; gap: 14px; align-items: center; box-shadow: 0 14px 44px rgba(0,0,0,.2); }
 #overlay .box .spin { width: 24px; height: 24px; } #overlay.bad .spin { display: none; } #ov-btns { display: flex; gap: 8px; } #ov-btns:empty { display: none; }
 #stall { display: flex; align-items: center; gap: 12px; flex: none; margin: 0 12px 10px; } #stall span { flex: 1; }
 #upload { position: fixed; right: 16px; bottom: 16px; width: 340px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; z-index: 25; box-shadow: 0 10px 30px rgba(30,35,42,.18); font-size: 13px; }
-#upload .bar { height: 6px; background: var(--sel); border-radius: 3px; margin-top: 8px; overflow: hidden; } #upload .bar i { display: block; height: 100%; width: 0; background: var(--acc); transition: width .2s; }
+#upload .bar { height: 6px; background: var(--sel); border-radius: 3px; margin-top: 8px; overflow: hidden; } #upload .bar i { display: block; height: 100%; width: 0; background: var(--fill); transition: width .2s; }

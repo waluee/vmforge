@@ -36,7 +36,15 @@ function Set-GpuName([string]$Name) {
   }
 }
 
+# Аппаратный курсор: в драйвере VirtIO GPU он по умолчанию выключен, и указатель отстаёт от мыши
+function Set-Cursor {
+  $cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+  Get-ChildItem $cls -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' -and (Get-ItemProperty $_.PSPath).MatchingDeviceId -like 'PCI\VEN_1AF4*' } |
+    ForEach-Object { Set-Reg $_.PSPath 'HWCursor' 1 }
+}
+
 if ($Phase -eq 'system') {
+  Set-Cursor
   # 1. Удалить служебного пользователя шаблона вместе с папкой профиля
   if ($Cfg.TemplateUser) {
     $u = Get-LocalUser -Name $Cfg.TemplateUser -ErrorAction SilentlyContinue

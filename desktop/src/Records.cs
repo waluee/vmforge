@@ -38,6 +38,16 @@ public sealed class VmRecord
     public string Virtio { get; set; }
     public string Net { get; set; }                       // gw | nat | none
     public int DiskSize { get; set; }
+    public string Video { get; set; }                     // auto | std | virtio | qxl; пусто — запись старой версии
+    public bool VideoReady { get; set; }                  // драйвер экрана, курсор и служба разрешения уже стоят
+    public string VideoError { get; set; }                // почему драйвер не встал: дальше работает стандартный адаптер
+    public bool Sound { get; set; }
+    public bool Mic { get; set; }
+    /// <summary>Встроенных COM-портов при последнем запуске: сохранённый сеанс нельзя продолжать с другим их числом.</summary>
+    public int SerialSlots { get; set; }
+    public bool Saved { get; set; }                       // Windows сохранена на диск (гибернация)
+    public bool GrowPending { get; set; }                 // диск увеличен, раздел C: ещё нет
+    public bool Offline { get; set; }                     // интернет отключён кнопкой
     public string DiskDir { get; set; }                   // своя папка для диска; пусто — папка машины в библиотеке
 
     [JsonIgnore] public string DirPath { get; set; }
@@ -79,4 +89,8 @@ public sealed class RunInfo
     public int NetPort { get; set; }
     public string VncPassword { get; set; }
     public bool Template { get; set; }
+    public List<SerialSlot> Serial { get; set; } = new();
 }
+
+/// <summary>Последовательный порт машины: программа подключается к нему через 127.0.0.1.</summary>
+public sealed class SerialSlot { public int Port { get; set; } public bool Usb { get; set; } }

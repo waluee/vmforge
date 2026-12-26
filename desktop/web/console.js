@@ -43,6 +43,7 @@ function connect(url, password) {
   rfb = new RFB(screen, url, { credentials: { password }, wsProtocols: ['binary'], shared: true });
   rfb.background = '#000';
   rfb.focusOnClick = true;
+  rfb.showDotCursor = info.video === 'std';
   rfb.qualityLevel = 6;
   rfb.compressionLevel = 2;
   applyScale();
@@ -100,11 +101,23 @@ function back(log) {
 function applyScale() {
   if (!rfb) return;
   const s = $('#scale').value;
-  rfb.scaleViewport = s === 'fit';
+  // точный размер: машина рисует ровно столько точек, сколько видно на мониторе
   rfb.resizeSession = s === 'remote';
+  rfb.scaleViewport = s === 'fit';
   rfb.clipViewport = false;
   $('#screen').classList.toggle('real', s === 'real');
 }
+
+// окно перенесли на монитор с другим масштабом
+(function watchDpr() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { applyScale(); watchDpr(); }, { once: true });
+})();
+on('display', m => {
+  if (!info || m.id !== info.id) return;
+  if (m.state === 'install') toast('Настраиваю экран: картинка моргнёт один раз');
+  else if (m.state === 'ready') { toast('Экран настроен: размер по окну, курсор без задержки'); setTimeout(applyScale, 1500); }
+  else toast('Драйвер экрана не установился, размер по окну не подстраивается. Подробности в журнале.', true);
+});
 
 function setFsUi(on) {
   fullscreen = on;
@@ -226,7 +239,9 @@ document.querySelectorAll('[data-i]').forEach(b => b.append(ico(b.dataset.i)));
 function menu(anchor, items) {
   document.querySelectorAll('.menu').forEach(m => m.remove());
   const m = document.createElement('div'); m.className = 'menu';
-  for (const [label, fn] of items) {
+  for (const it of items) {
+    if (it === '-') { m.append(document.createElement('hr')); continue; }
+    const [label, fn] = it;
     const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
     b.onclick = () => { m.remove(); fn(); };
     m.append(b);
@@ -255,9 +270,12 @@ $('#b-keys').onclick = e => menu(e.currentTarget, [
 ]);
 $('#b-files').onclick = () => rpc('pickFiles').catch(e => { $('#upload').hidden = true; toast('Передача не удалась: ' + e.message, true); });
 $('#b-power').onclick = e => menu(e.currentTarget, [
-  ['Выключить', () => power('shutdown', 'Отправлена команда выключения')],
+  ['Выключить', () => power('shutdown', 'Windows выключается')],
+  ['Перезагрузить', () => power('restart', 'Windows перезагружается')],
+  ...(info.kind === 'vm' ? [['Сохранить и выключить', () => { info.saving = true; power('hibernate', 'Сохраняю открытые программы…'); }]] : []),
+  '-',
   [info.status === 'paused' ? 'Продолжить' : 'Пауза', () => power(info.status === 'paused' ? 'resume' : 'pause', 'Готово')],
-  ['Перезагрузить (сброс)', () => power('reset', 'Машина сброшена', 'Жёсткий сброс? Несохранённые данные будут потеряны.')],
+  ['Сброс питания', () => power('reset', 'Машина сброшена', 'Жёсткий сброс? Несохранённые данные будут потеряны.')],
   ['Выключить принудительно', () => power('poweroff', 'Машина выключена', 'Выключить принудительно? Это как выдернуть питание.')],
 ]);
 on('installStall', m => {

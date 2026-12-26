@@ -89,7 +89,7 @@ const fmtBytes = b => b > 1073741824 ? (b / 1073741824).toFixed(1).replace('.', 
 
 function gwSpec() {
   ensureWs();
-  return localGwFiles(ws, { davPort: st.settings.davPort });
+  return localGwFiles(ws, { davPort: st.settings.davPort, direct: st.settings.direct });
 }
 
 /* ============================================================ место на диске */
@@ -177,14 +177,14 @@ function startProgress(v) {
 on('progress', d => { const w = startWatch[d.id]; if (w) w.step(d.text); });
 
 /* ============================================================ действия с машинами */
-async function startVm(v, openScreen) {
+async function startVm(v, openScreen, mode) {
   if (busy.has(v.id)) return;
   busy.add(v.id); render();
   const pg = v.kind === 'template' || openScreen ? startProgress(v) : null;
   if (pg) startWatch[v.id] = pg;
   try {
     const gateway = v.kind === 'vm' || v.net === 'gw' ? gwSpec() : null;
-    if (openScreen) await rpc('connect', { id: v.id, start: true, gateway });
+    if (openScreen) await rpc('connect', { id: v.id, start: true, gateway, mode });
     else { const r = await rpc('start', { id: v.id, gateway }); if (r && r.accel) lastAccel = r.accel; toast(`«${v.name}» запущена`); }
     if (pg) pg.done();
   } catch (e) { if (pg) pg.fail(e.message); else toast(e.message, true); }
@@ -233,12 +233,12 @@ function deleteDialog(v) {
     [{ label: 'Отмена' }, { label: 'Удалить', cls: 'danger', fn: async () => { await rpc('delete', { id: v.id }); toast('Удалено'); refresh(); } }]);
 }
 
-function menu(items, anchor) {
+function menu(items, anchor, up) {
   document.querySelectorAll('.menu').forEach(m => m.remove());
   const m = h('div', { class: 'menu' }, items.map(it => it === '-' ? h('hr') : it && h('button', { type: 'button', disabled: it.dis, class: it.danger ? 'danger' : '', onclick: () => { m.remove(); it.fn(); } }, it.icon ? ico(it.icon) : null, it.label)));
   document.body.append(m);
   const r = anchor.getBoundingClientRect();
-  m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
+  m.style.top = up ? Math.max(8, r.top - m.offsetHeight - 6) + 'px' : Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
   m.style.left = Math.max(8, r.right - m.offsetWidth) + 'px';
   setTimeout(() => document.addEventListener('mousedown', function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off); } }));
 }
@@ -247,11 +247,14 @@ function vmMenu(v, anchor) {
   const run = v.status !== 'stopped', p = profById(v.profileId);
   menu([
     { icon: 'play', label: 'Запустить без открытия экрана', fn: () => startVm(v, false), dis: run },
-    { icon: 'power', label: 'Выключить (корректно)', fn: () => vmAction(v, 'shutdown', 'отправлена команда выключения'), dis: !run },
-    { icon: 'refresh', label: 'Сброс (reset)', fn: () => vmAction(v, 'reset', 'сброшена'), dis: !run },
+    { icon: 'save', label: 'Сохранить и выключить', fn: () => vmAction(v, 'hibernate', 'сохраняется'), dis: v.status !== 'running' || v.saving },
+    { icon: 'power', label: 'Выключить', fn: () => vmAction(v, 'shutdown', 'выключается'), dis: !run },
+    { icon: 'refresh', label: 'Перезагрузить', fn: () => vmAction(v, 'restart', 'перезагружается'), dis: v.status !== 'running' },
     v.status === 'paused' ? { icon: 'play', label: 'Продолжить', fn: () => vmAction(v, 'resume') } : { icon: 'pause', label: 'Пауза', fn: () => vmAction(v, 'pause'), dis: !run },
-    { icon: 'stop', label: 'Выключить принудительно', fn: () => vmAction(v, 'poweroff', 'выключена'), dis: !run },
+    { icon: 'stop', label: 'Выключить питание', fn: () => powerOff(v), dis: !run },
+    { icon: 'globe', label: v.offline ? 'Включить интернет' : 'Отключить интернет', fn: () => act(() => rpc('offline', { id: v.id, off: !v.offline })).then(refresh, () => {}) },
     '-',
+    { icon: 'settings', label: 'Настроить…', fn: () => editVmDialog(v), dis: run },
     { icon: 'camera', label: 'Снимки…', fn: () => snapshotsDialog(v) },
     { icon: 'rename', label: 'Переименовать…', fn: () => renameDialog(v) },
     p ? { icon: 'edit', label: 'Открыть профиль в редакторе', fn: () => rpc('openEditor', { hash: '#profile=' + encodeURIComponent(p.id) }) } : null,
@@ -530,51 +533,9 @@ function importVmPreview(file, key, info) {
   } }]);
 }
 
-/* ============================================================ настройки */
-function settingsDialog() {
-  const s = st.settings;
-  const inp = (v, ph) => h('input', { type: 'text', value: v || '', placeholder: ph || '' });
-  const sel = (v, opts) => h('select', null, opts.map(([k, l]) => h('option', { value: k, selected: k === v }, l)));
-  const f = {
-    qemuDir: inp(s.qemuDir, st.qemu || 'C:\\Program Files\\qemu'),
-    libraryDir: folderField(s.libraryDir || st.library, null, { title: 'Папка библиотеки' }),
-    accel: sel(s.accel, [['auto', 'Авто: WHPX, если доступно, иначе без ускорения'], ['whpx', 'Только WHPX (Windows Hypervisor Platform)'], ['tcg', 'Без ускорения (TCG, очень медленно)']]),
-    cpuModel: inp(s.cpuModel, 'max'),
-    windowMode: sel(s.windowMode, [['window', 'В окне'], ['fullscreen', 'Во весь экран']]),
-    clipboardMode: sel(s.clipboardMode, [['both', 'В обе стороны'], ['toVm', 'Только с ПК в ВМ'], ['fromVm', 'Только из ВМ на ПК'], ['off', 'Выключен']]),
-    scale: sel(s.scale, [['fit', 'Вписать в окно'], ['real', '1:1 (прокрутка)'], ['remote', 'Менять разрешение ВМ под окно']]),
-    uploadMethod: sel(s.uploadMethod, [['auto', 'Авто: общая папка, если есть, иначе агент'], ['share', 'Общая папка (Inbox)'], ['agent', 'QEMU Guest Agent']]),
-    guestFolder: inp(s.guestFolder, 'C:\\Users\\Public\\Desktop'),
-    onClose: sel(s.onClose, [['ask', 'Спрашивать'], ['shutdown', 'Выключать машины'], ['keep', 'Оставлять работать']]),
-    hubPort: h('input', { type: 'number', value: s.hubPort }),
-    davPort: h('input', { type: 'number', value: s.davPort }),
-  };
-  const browse = inp => h('button', { type: 'button', class: 'small', onclick: async () => { const d = await rpc('pickFolder', { title: 'Выберите папку' }); if (d) inp.value = d; } }, 'Обзор…');
-  const L = (l, c, hint) => h('label', null, l, c, hint ? h('small', null, hint) : null);
-  modal('Настройки', h('div', { class: 'form two' },
-    h('h4', null, 'QEMU и библиотека'),
-    L('Папка QEMU', h('div', { class: 'frow' }, f.qemuDir, browse(f.qemuDir)), st.qemu ? 'Найден: ' + st.qemu : 'QEMU не найден'),
-    h('label', { class: 'span2' }, 'Папка библиотеки (записи машин, диски по умолчанию, VPN-шлюз)', f.libraryDir.el, h('small', null, 'Образ Windows занимает ~20–25 ГБ, связанный клон — от 3 ГБ и растёт по мере работы. Для отдельного образа или машины папку можно выбрать при создании.')),
-    L('Ускорение', f.accel), L('Базовая модель CPU QEMU', f.cpuModel, 'max — все возможности процессора. Название CPU из профиля подставляется поверх (model-id).'),
-    h('h4', null, 'Экран машины'),
-    L('Режим окна при подключении', f.windowMode), L('Масштаб', f.scale), L('Буфер обмена', f.clipboardMode),
-    h('h4', null, 'Файлы и выход'),
-    L('Перетаскивание файлов', f.uploadMethod), L('Папка в ВМ (для агента)', f.guestFolder),
-    L('При закрытии программы с работающими машинами', f.onClose),
-    L('UDP-порт коммутатора сети', f.hubPort), L('TCP-порт общей папки (WebDAV)', f.davPort),
-    h('h4', null, 'Журнал'),
-    h('div', { class: 'span2 frow' }, h('button', { type: 'button', onclick: () => logViewer() }, 'Открыть журнал'), h('button', { type: 'button', onclick: async () => { try { const x = await rpc('logExport'); if (x) toast('Сохранено: ' + x); } catch (e) { toast(e.message, true); } } }, 'Выгрузить архив…'))),
-    [{ label: 'Отмена' }, { label: 'Сохранить', cls: 'primary', fn: async () => {
-      const args = {}; for (const [k, el] of Object.entries(f)) args[k] = el.value;
-      st = await rpc('saveSettings', args); render(); toast('Настройки сохранены');
-    } }], { wide: true });
-}
-
 /* ============================================================ журнал */
-async function logViewer(source = 'app') {
-  let list = [{ id: 'app', name: 'Программа' }, { id: 'gateway', name: 'VPN-шлюз' }];
-  try { list = await rpc('logSources'); } catch (e) { /* только основные */ }
-  const src = h('select', { title: 'Источник', onchange: () => load(true) }, list.map(s => h('option', { value: s.id, selected: s.id === source }, s.name)));
+function logPane(source, picked) {
+  const src = h('select', { title: 'Источник', onchange: () => { if (picked) picked(src.value); load(true); } });
   const q = h('input', { type: 'text', placeholder: 'Поиск', oninput: () => draw() });
   const only = h('input', { type: 'checkbox', onchange: () => draw() });
   const pre = h('pre', { class: 'log', tabindex: 0 });
@@ -588,24 +549,29 @@ async function logViewer(source = 'app') {
     pre.scrollTop = stick ? pre.scrollHeight : top;
   };
   const load = async toEnd => {
-    let t; try { t = await rpc('logText', { id: src.value }); } catch (e) { t = e.message; }
+    let t; try { t = await rpc('logText', { id: src.value || source }); } catch (e) { t = e.message; }
     if (toEnd || t !== text) { text = t; draw(toEnd); }
   };
-  modal('Журнал', h('div', { class: 'form' },
-    h('div', { class: 'logbar' }, src, q, h('label', { class: 'chk' }, only, 'Только ошибки')), pre,
-    h('div', { class: 'faint', style: 'font-size:12.5px' }, 'В архив попадут журналы программы, машин и шлюза. Ключи VPN, пароли, серийные номера и адреса серверов вырезаются.')),
-  [{ label: 'Папка', fn: () => { rpc('openFolder', { what: 'logs' }); return false; } },
-    { label: 'Скопировать', fn: async () => { await navigator.clipboard.writeText(pre.innerText); toast('Скопировано'); return false; } },
-    { label: 'Закрыть' },
+  (async () => {
+    let list = [{ id: 'app', name: 'Программа' }, { id: 'gateway', name: 'Шлюз' }];
+    try { list = await rpc('logSources'); } catch (e) { /* только основные */ }
+    src.append(...list.map(s => h('option', { value: s.id, selected: s.id === source }, s.name)));
+    await load(true);
+    const timer = setInterval(() => { if (!pre.isConnected) clearInterval(timer); else load(); }, 2500);
+  })();
+  return h('div', { class: 'logpage' }, h('div', { class: 'logbar' }, src, q, h('label', { class: 'chk' }, only, 'Только ошибки')), pre);
+}
+/** Журнал машины поверх текущей страницы. */
+function logViewer(source = 'app') {
+  const pane = logPane(source); pane.style.height = '58vh';
+  modal('Журнал', pane, [{ label: 'Папка', fn: () => { rpc('openFolder', { what: 'logs' }); return false; } }, { label: 'Закрыть' },
     { label: 'Выгрузить…', cls: 'primary', fn: async () => { const f = await rpc('logExport'); if (f) toast('Сохранено: ' + f); return false; } }], { wide: true });
-  await load(true);
-  const timer = setInterval(() => { if (!pre.isConnected) clearInterval(timer); else load(); }, 2500);
 }
 
 /* ============================================================ отрисовка */
-const TABS = [['vms', 'Машины'], ['tpls', 'Образы'], ['profiles', 'Профили'], ['gateway', 'Шлюз']];
-let tab = sessionStorage.getItem('vmf.tab') || 'vms';
-if (!TABS.some(t => t[0] === tab)) tab = 'vms';
+const TABS = [['home', 'Обзор'], ['vms', 'Машины'], ['tpls', 'Образы'], ['profiles', 'Профили'], ['gateway', 'Шлюз'], ['mcp', 'MCP'], ['devices', 'Устройства'], ['log', 'Журнал']];
+let tab = sessionStorage.getItem('vmf.tab') || 'home';
+if (!TABS.some(t => t[0] === tab)) tab = 'home';
 
 function setTab(t) {
   if (t === tab) return;
@@ -629,11 +595,13 @@ const spin = on => on ? h('span', { class: 'spin' }) : null;
 
 function renderTop() {
   $('#tabs').replaceChildren(...TABS.map(([k, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(k === tab), class: k === tab ? 'on' : '', onclick: () => setTab(k) }, l)));
-  document.body.dataset.mode = tab;
+  const g = (lib && lib.gateway) || {}, run = lib && lib.items.some(i => i.kind === 'vm' && i.status !== 'stopped');
+  document.body.dataset.mood = g.problem || g.running && g.state === 'error' ? 'bad' : run ? 'on' : 'off';
 }
 
 function renderNotes() {
   const box = $('#notes'); box.innerHTML = '';
+  box.append(...portBanners());
   const list = Object.values(jobs);
   if (list.length) box.append(h('div', { class: 'jobs' }, list.map(j => h('div', { class: 'job' },
     h('span', null, j.title), h('progress', { max: j.total > 0 ? j.total : 1, value: j.total > 0 ? j.done : 0 }),
@@ -652,15 +620,17 @@ function render() {
   if (!st) return;
   renderTop(); renderNotes();
   const main = $('#main'), scroll = main.scrollTop;
-  main.innerHTML = '';
-  if (!st.qemu && tab !== 'profiles') {
+  // журнал обновляет себя сам: перерисовка сбила бы поиск и выделение
+  if (tab === 'log' && main.querySelector('.logpage')) return;
+  main.innerHTML = ''; main.classList.remove('bare');
+  if (!st.qemu && !['profiles', 'log', 'mcp', 'devices'].includes(tab)) {
     main.append(empty('Нужен QEMU', 'Запустите установщик VMForge ещё раз и отметьте «Установить QEMU» или поставьте QEMU для Windows сами. Также нужен компонент Windows Hypervisor Platform.',
-      btn('Страница загрузки', () => rpc('openExternal', { url: 'https://qemu.weilnetz.de/w64/' })), btn('Включить WHPX…', enableWhpx), btn('Указать папку…', settingsDialog)));
+      btn('Страница загрузки', () => rpc('openExternal', { url: 'https://qemu.weilnetz.de/w64/' })), btn('Включить WHPX…', enableWhpx), btn('Указать папку…', () => settingsDialog('qemu'))));
     foot('QEMU не найден', null, btn('Проверить снова', async () => { st = await rpc('state'); render(); }, 'primary big'));
     return;
   }
   if (!lib) { main.append(h('div', { class: 'empty' }, spin(true))); foot('Загрузка…'); return; }
-  ({ vms: vmsPage, tpls: tplsPage, profiles: profilesPage, gateway: gatewayPage })[tab](main);
+  ({ home: homePage, vms: vmsPage, tpls: tplsPage, profiles: profilesPage, gateway: gatewayPage, mcp: mcpPage, devices: devicesPage, log: logPage })[tab](main);
   main.scrollTop = scroll;
 }
 
@@ -699,8 +669,9 @@ function vmRow(v) {
     h('div', { class: 'info' },
       h('span', null, v.ip), h('span', null, `${v.vcpu} vCPU · ${gb(v.memory)}`),
       v.outbound ? h('span', { class: 'badge acc', title: 'VPN-выход' }, v.outbound) : null,
+      v.offline ? h('span', { class: 'badge warn' }, 'без интернета') : null,
       v.pending ? h('span', { class: 'badge', title: 'При первом запуске Windows применит настройки профиля' }, 'первый запуск') : null),
-    h('div', { class: 'st' }, stText(v.status), v.accel === 'tcg' ? h('div', { class: 'warn' }, 'без ускорения') : null),
+    h('div', { class: 'st' }, v.saved && !run ? 'сохранена' : v.saving ? 'сохраняется' : stText(v.status), v.accel === 'tcg' ? h('div', { class: 'warn' }, 'без ускорения') : null),
     h('div', { class: 'acts' }, spin(b), btn(run ? 'Открыть' : 'Запустить', () => startVm(v, true), '', null, { disabled: b }), more(el => vmMenu(v, el))));
 }
 
@@ -784,7 +755,7 @@ function gatewayPage(main) {
       '-',
       { icon: 'refresh', label: 'Пересоздать шлюз…', danger: true, fn: () => modal('Пересоздать шлюз?', h('p', { class: 'muted', style: 'margin:0' }, 'Диск шлюза будет удалён и создан заново при следующем запуске, xray скачается снова.'), [{ label: 'Отмена' }, { label: 'Пересоздать', cls: 'danger', fn: () => gwDo('gwReset', 'Шлюз сброшен') }]) },
     ], el)))));
-  if (g.running && g.state === 'error') main.append(h('div', { class: 'banner err gwmsg err' }, g.message));
+  if (gwBad(g)) main.append(h('div', { class: 'banner err gwmsg err' }, g.problem || g.message));
   for (const o of obs) {
     const t = obTag(ws, o), used = ws.profiles.filter(p => getP(ws, p, 'outbound') === t).length;
     main.append(h('div', { class: 'row gwrow' }, h('span'), h('div', { class: 'nm' }, t, h('small', null, `${obGet(ws, o, 'address') || '?'}:${obGet(ws, o, 'port')}`)),
@@ -792,7 +763,7 @@ function gatewayPage(main) {
       h('div', { class: 'acts' }, btn('Изменить', () => editor('#page=vpn')))));
   }
   if (!n) main.append(empty('Нет VLESS-серверов', 'Вставьте ссылку vless://, иначе машины останутся без интернета.'));
-  foot(`VLESS-серверов: ${n}`, 'Прямого выхода в интернет у машин нет', btn('Сеть и папка…', () => editor('#page=host'), 'big'),
+  foot(`VLESS-серверов: ${n}`, 'Прямого выхода в интернет у машин нет', btn('Настроить…', () => settingsDialog('gw'), 'big'),
     n ? btn('Серверы…', () => editor('#page=vpn'), 'big') : null,
     n ? btn(g.running ? 'Применить настройки' : 'Запустить шлюз', () => gwDo('gwStart', g.running ? 'Настройки шлюза применены' : 'Шлюз запускается'), 'primary big', null, { disabled: busy.has('gw') })
       : btn('Добавить сервер', () => editor('#page=vpn'), 'primary big'));
@@ -800,16 +771,15 @@ function gatewayPage(main) {
 
 async function gwDo(cmd, okText) {
   busy.add('gw'); render();
-  try { await rpc(cmd, cmd === 'gwStart' ? { spec: gwSpec() } : {}); toast(okText); }
+  try { await rpc(cmd, cmd !== 'gwStop' && cmd !== 'gwReset' ? { spec: gwSpec() } : {}); toast(okText); }
   catch (e) { toast(e.message, true); }
   finally { busy.delete('gw'); refresh(); }
 }
 
 /* ============================================================ запуск */
-$('#btn-settings').append(ico('settings')); $('#btn-log').append(ico('log')); $('#btn-refresh').append(ico('refresh'));
+$('#btn-settings').append(ico('settings')); $('#btn-refresh').append(ico('refresh'));
 $('#btn-settings').onclick = () => st && settingsDialog();
-$('#btn-log').onclick = () => logViewer();
-$('#btn-refresh').onclick = async () => { st = await rpc('state'); refresh(); };
+$('#btn-refresh').onclick = async () => { st = await rpc('state'); if (tab === 'mcp') loadMcp(true); if (tab === 'devices') loadDevs(true); refresh(); };
 $('#file').onchange = e => { importFiles([...e.target.files]); e.target.value = ''; };
 
 let dragDepth = 0;
@@ -842,4 +812,8 @@ on('job', d => {
   await refresh();
   const m = location.hash.match(/^#log=(.+)$/);
   if (m) { history.replaceState(null, '', location.pathname); logViewer(decodeURIComponent(m[1])); }
+  const o = location.hash.match(/^#open=(.+)$/), v = o && byId(decodeURIComponent(o[1]));
+  if (o) history.replaceState(null, '', location.pathname);
+  if (v) startVm(v, true);
+  loadDevs();
 })();

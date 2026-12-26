@@ -35,14 +35,14 @@ h3.grp { font-size: 15px; margin: 24px 0 10px; font-weight: 600; } h3.grp:first-
 .ic { padding: 0; width: 36px; color: var(--muted); } .ic.hide { visibility: hidden; }
 .hint { color: var(--faint); font-size: 12px; margin-top: 4px; }
 .msg { font-size: 12px; margin-top: 4px; } .msg.e { color: var(--err); } .msg.w { color: var(--warn); } .msg:empty { display: none; }
-.tgl { width: 42px; height: 24px; border-radius: 12px; padding: 0; position: relative; background: #c9cdd1; border: 0; flex: none; }
-.tgl:hover:not(:disabled) { background: #b9bec3; }
+.tgl { width: 42px; height: 24px; border-radius: 12px; padding: 0; position: relative; background: var(--line2); border: 0; flex: none; }
+.tgl:hover:not(:disabled) { background: var(--grey); }
 .tgl .knob { position: absolute; top: 4px; left: 4px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s ease; }
-.tgl.on, .tgl.on:hover:not(:disabled) { background: var(--acc); } .tgl.on .knob { transform: translateX(18px); } .tgl.dflt { opacity: .6; }
+.tgl.on, .tgl.on:hover:not(:disabled) { background: var(--fill); } .tgl.on .knob { transform: translateX(18px); } .tgl.dflt { opacity: .6; }
 .fld.chk .ctl { align-items: center; } .fld.chk .state { color: var(--faint); font-size: 13px; flex: 1; }
 
 .tabs { display: flex; gap: 4px; margin-bottom: 18px; flex-wrap: wrap; }
-.tab { padding: 7px 14px; cursor: pointer; border-radius: 9px; transition: background-color .12s ease; } .tab:hover { background: var(--hover); } .tab.active { background: var(--acc); color: #fff; } .tab .badge { margin-left: 6px; }
+.tab { padding: 7px 14px; cursor: pointer; border-radius: 9px; transition: background-color .12s ease; } .tab:hover { background: var(--hover); } .tab.active { background: var(--ink); color: var(--on-ink); } .tab .badge { margin-left: 6px; }
 .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 20px; margin-bottom: 20px; padding: 14px 16px; background: var(--sel); border-radius: 10px; }
 .summary div { min-width: 0; } .summary b { display: block; font-size: 12px; color: var(--muted); font-weight: 400; } .summary span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
 

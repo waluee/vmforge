@@ -16,6 +16,13 @@ public sealed class DavServer : IDisposable
     public string Root { get; private set; }
     public int Port { get; }
 
+    /// <summary>Дополнительная папка ПК: в машине видна как папка верхнего уровня общего диска.</summary>
+    public sealed record Mount(string Name, string Path, bool ReadOnly);
+    volatile Mount[] mounts = Array.Empty<Mount>();
+    public void SetMounts(IEnumerable<Mount> list) =>
+        mounts = list.Where(m => Directory.Exists(m.Path)).Select(m => m with { Path = Path.GetFullPath(m.Path).TrimEnd('\\') + "\\" }).ToArray();
+    bool Top(string full) => full.TrimEnd('\\') + "\\" is var f && (f.Equals(Root, StringComparison.OrdinalIgnoreCase) || mounts.Any(m => m.Path.Equals(f, StringComparison.OrdinalIgnoreCase)));
+
     public DavServer(int port, string root)
     {
         Port = port;
@@ -153,20 +160,27 @@ public sealed class DavServer : IDisposable
 
     /* ---------------- пути ---------------- */
 
-    string Local(string urlPath)
+    string Local(string urlPath) => Local(urlPath, out _);
+    string Local(string urlPath, out Mount mount)
     {
         var p = urlPath.Split('?')[0];
         if (p.StartsWith("http://") || p.StartsWith("https://")) p = new Uri(p).AbsolutePath;
         p = Uri.UnescapeDataString(p).Replace('/', '\\').TrimStart('\\');
         if (p.StartsWith("DavWWWRoot", StringComparison.OrdinalIgnoreCase)) p = p[10..].TrimStart('\\');
-        var full = Path.GetFullPath(Path.Combine(Root, p));
-        if (!(full + "\\").StartsWith(Root, StringComparison.OrdinalIgnoreCase)) throw new UnauthorizedAccessException();
+        var first = p.Split('\\')[0];
+        mount = mounts.FirstOrDefault(m => m.Name.Equals(first, StringComparison.OrdinalIgnoreCase));
+        var top = mount?.Path ?? Root;
+        if (mount != null) p = p[first.Length..].TrimStart('\\');
+        var full = Path.GetFullPath(Path.Combine(top, p));
+        if (!(full.TrimEnd('\\') + "\\").StartsWith(top, StringComparison.OrdinalIgnoreCase)) throw new UnauthorizedAccessException();
         return full;
     }
 
-    string Href(string full, bool dir)
+    string Href(string full, bool dir, Mount mount = null)
     {
-        var rel = full.Length >= Root.Length ? full[Root.Length..] : "";
+        var top = mount?.Path ?? Root;
+        var rel = full.Length >= top.Length ? full[top.Length..] : "";
+        if (mount != null) rel = mount.Name + "\\" + rel;
         var h = "/" + string.Join("/", rel.Split('\\', StringSplitOptions.RemoveEmptyEntries).Select(Uri.EscapeDataString));
         if (dir && !h.EndsWith('/')) h += "/";
         return h;
@@ -174,12 +188,12 @@ public sealed class DavServer : IDisposable
 
     static string Etag(FileSystemInfo i) => "\"" + i.LastWriteTimeUtc.Ticks.ToString("x") + (i is FileInfo f ? "-" + f.Length.ToString("x") : "") + "\"";
 
-    string PropXml(FileSystemInfo i, bool root)
+    string PropXml(FileSystemInfo i, bool root, Mount mount = null)
     {
         bool dir = i is DirectoryInfo;
-        var name = root ? "VMForge" : i.Name;
+        var name = root ? "VMForge" : mount != null && Top(i.FullName) ? mount.Name : i.Name;
         var sb = new StringBuilder();
-        sb.Append("<D:response><D:href>").Append(SecurityElement.Escape(Href(i.FullName.TrimEnd('\\'), dir))).Append("</D:href><D:propstat><D:prop>");
+        sb.Append("<D:response><D:href>").Append(SecurityElement.Escape(Href(i.FullName.TrimEnd('\\'), dir, mount))).Append("</D:href><D:propstat><D:prop>");
         sb.Append("<D:displayname>").Append(SecurityElement.Escape(name)).Append("</D:displayname>");
         sb.Append(dir ? "<D:resourcetype><D:collection/></D:resourcetype>" : "<D:resourcetype/>");
         if (!dir) sb.Append("<D:getcontentlength>").Append(((FileInfo)i).Length).Append("</D:getcontentlength><D:getcontenttype>application/octet-stream</D:getcontenttype>");
@@ -204,9 +218,11 @@ public sealed class DavServer : IDisposable
 
     async Task Handle(Req r, Stream s, bool keep)
     {
-        string path;
-        try { path = Local(r.Path); }
+        string path; Mount mount;
+        try { path = Local(r.Path, out mount); }
         catch { await CopyBody(r, s, null); await Status(s, 403, "Forbidden", keep); return; }
+        if (mount?.ReadOnly == true && r.Method is "PUT" or "DELETE" or "MKCOL" or "MOVE" or "PROPPATCH" or "LOCK")
+        { await CopyBody(r, s, null); await Status(s, 403, "Forbidden", keep); return; }
         bool isDir = Directory.Exists(path), isFile = File.Exists(path);
 
         switch (r.Method)
@@ -242,7 +258,7 @@ public sealed class DavServer : IDisposable
 
             case "DELETE":
                 await CopyBody(r, s, null);
-                if (path.TrimEnd('\\') + "\\" == Root) { await Status(s, 403, "Forbidden", keep); return; }
+                if (Top(path)) { await Status(s, 403, "Forbidden", keep); return; }
                 if (isFile) File.Delete(path);
                 else if (isDir) Directory.Delete(path, true);
                 else { await Status(s, 404, "Not Found", keep); return; }
@@ -262,7 +278,9 @@ public sealed class DavServer : IDisposable
             {
                 await CopyBody(r, s, null);
                 string dst;
-                try { dst = Local(r.Header("Destination") ?? ""); } catch { await Status(s, 403, "Forbidden", keep); return; }
+                Mount to;
+                try { dst = Local(r.Header("Destination") ?? "", out to); } catch { await Status(s, 403, "Forbidden", keep); return; }
+                if (to?.ReadOnly == true || Top(dst) || r.Method == "MOVE" && Top(path)) { await Status(s, 403, "Forbidden", keep); return; }
                 if (!isDir && !isFile) { await Status(s, 404, "Not Found", keep); return; }
                 bool overwrite = !string.Equals(r.Header("Overwrite"), "F", StringComparison.OrdinalIgnoreCase);
                 bool exists = File.Exists(dst) || Directory.Exists(dst);
@@ -284,13 +302,15 @@ public sealed class DavServer : IDisposable
                 var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
                 bool root = isDir && path.TrimEnd('\\') + "\\" == Root;
                 FileSystemInfo self = isDir ? new DirectoryInfo(path) : new FileInfo(path);
-                sb.Append(PropXml(self, root));
+                sb.Append(PropXml(self, root, mount));
                 if (isDir && depth != "0")
                     foreach (var e in new DirectoryInfo(path).EnumerateFileSystemInfos())
                     {
                         if (e.Name.EndsWith(".vmf-upload")) continue;
-                        sb.Append(PropXml(e, false));
+                        if (root && mounts.Any(m => m.Name.Equals(e.Name, StringComparison.OrdinalIgnoreCase))) continue;
+                        sb.Append(PropXml(e, false, mount));
                     }
+                if (root && depth != "0") foreach (var m in mounts) sb.Append(PropXml(new DirectoryInfo(m.Path), false, m));
                 sb.Append("</D:multistatus>");
                 await Send(s, 207, "Multi-Status", new() { ["Content-Type"] = "application/xml; charset=utf-8" }, Encoding.UTF8.GetBytes(sb.ToString()), keep);
                 return;
@@ -302,7 +322,7 @@ public sealed class DavServer : IDisposable
                 var body = await BodyText(r, s);
                 var props = System.Text.RegularExpressions.Regex.Matches(body, @"<(?:\w+:)?prop>\s*<([\w:]+)[\s/>]").Select(m => m.Groups[1].Value).Distinct();
                 var sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\" xmlns:Z=\"urn:schemas-microsoft-com:\"><D:response><D:href>");
-                sb.Append(SecurityElement.Escape(Href(path, isDir))).Append("</D:href><D:propstat><D:prop>");
+                sb.Append(SecurityElement.Escape(Href(path, isDir, mount))).Append("</D:href><D:propstat><D:prop>");
                 foreach (var p in props) sb.Append('<').Append(p.Contains(':') ? "Z:" + p.Split(':')[1] : p).Append("/>");
                 sb.Append("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>");
                 await Send(s, 207, "Multi-Status", new() { ["Content-Type"] = "application/xml; charset=utf-8" }, Encoding.UTF8.GetBytes(sb.ToString()), keep);

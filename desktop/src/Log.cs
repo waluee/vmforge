@@ -23,6 +23,15 @@ public static class Log
     public static void Error(string src, string text) => Write("ERROR", src, text);
     public static void Error(string src, Exception e) => Write("ERROR", src, e is VmfException ? e.Message : e.ToString());
 
+    /// <summary>Событие для человека: журнал и список на вкладке «Обзор».</summary>
+    public static void Event(string text)
+    {
+        lock (events) { events.Add((DateTime.Now, text)); if (events.Count > 60) events.RemoveAt(0); }
+        Info("event", text);
+    }
+    static readonly List<(DateTime at, string text)> events = new();
+    public static object Events() { lock (events) return events.AsEnumerable().Reverse().Take(30).Select(e => new { at = e.at, text = e.text }).ToList(); }
+
     static void Write(string level, string src, string text)
     {
         try

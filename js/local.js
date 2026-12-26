@@ -8,6 +8,8 @@ const LOCAL_NET = {
   lanMac: '52:54:00:76:00:02',     // шлюз → изолированная сеть ВМ
   sharePort: 8080,                 // WebDAV общей папки внутри изолированной сети
   hostIp: '10.0.2.2',              // этот ПК, как его видит шлюз через user-net
+  mcpFrom: 47781, mcpTo: 47796,    // MCP-серверы ПК; какой машине какой порт можно, решает коммутатор программы
+  uplinkFrom: 47800,               // прямой выход мимо VPN этого ПК: программа соединяет порт с сервером сама
 };
 
 const qo = v => String(v ?? '').replace(/,/g, ',,');   // значение опции QEMU (массив аргументов, без shell)
@@ -41,7 +43,7 @@ function localVga(vga, vram) {
   const mb = Math.max(4, Math.min(256, 2 ** Math.round(Math.log2(+vram || 32))));
   if (vga === 'virtio') return ['-vga', 'none', '-device', 'virtio-vga'];
   if (vga === 'qxl') return ['-vga', 'none', '-device', `qxl-vga,vgamem_mb=${mb}`];
-  return ['-vga', 'none', '-device', `VGA,vgamem_mb=${mb}`];
+  return ['-vga', 'none', '-device', 'VGA'];   // «Авто» и стандартный: адаптер и размер экрана подставляет программа
 }
 
 /* ---------- ВМ из профиля ---------- */
@@ -73,7 +75,7 @@ function localVmSpec(ws, p) {
     ip: String(g('ip')), mac: String(g('mac')), outbound: String(g('outbound') || ''),
     memory: +g('memory') || 4096, vcpu, cpuModel: model,
     clone: g('clone'), diskGrow: +g('diskGrow') || 0, start: bool(g('startAfter')),
-    snapshot: bool(g('snapshot')), clipboard: bool(g('vncClip')), share, shareLetter: letter,
+    snapshot: bool(g('snapshot')), clipboard: bool(g('vncClip')), video: g('vga'), sound: bool(g('sound')), mic: bool(g('sound')) && bool(g('mic')), share, shareLetter: letter,
     args,
     // флешка VMFORGE: читается Windows на этапе specialize при первом запуске клона
     files: { 'Unattend.xml': unattend, 'Autounattend.xml': unattend, 'profile.ps1': genProfPs1(ws, p, { shareUrl, shareLetter: letter }) },
@@ -88,7 +90,7 @@ function localTplSpec(ws) {
   return {
     name: String(T('name')), edition: String(T('edition')),
     iso: String(T('winIsoPath') || ''), virtio: String(T('virtioPath') || ''),
-    diskSize: +T('diskSize') || 64, net: T('tplNet'), mac: tplMac(ws).toLowerCase(), ip: tplIp(ws),
+    diskSize: +T('diskSize') || 64, video: 'auto', net: T('tplNet'), mac: tplMac(ws).toLowerCase(), ip: tplIp(ws),
     needVirtio: [T('drvNet'), T('drvScsi'), T('drvGpu'), T('qga'), T('spiceAgent')].some(bool),
     args: [
       '-cpu', '{CPU}',
@@ -110,8 +112,27 @@ function localShareIps(ws) {
   return ws.profiles.filter(p => bool(getP(ws, p, 'share'))).map(p => getP(ws, p, 'ip'));
 }
 
-function localXray(ws, davPort) {
+/** Серверы, до которых программа доведёт соединение через сетевую карту: [порт, адрес, порт сервера]. */
+function localUplinks(ws, direct) {
+  if (!direct) return [];
+  return ws.vpn.outbounds.map((o, i) => {
+    try { const j = genOutbound(ws, o), a = j.settings || {}; return a.address ? { tag: j.tag, port: LOCAL_NET.uplinkFrom + i, host: String(a.address), to: +a.port || 443 } : null; } catch (e) { return null; }
+  }).filter(Boolean);
+}
+
+function localXray(ws, davPort, direct) {
   const j = JSON.parse(genXray(ws));
+  for (const u of localUplinks(ws, direct)) {
+    const o = j.outbounds.find(x => x.tag === u.tag), ss = o.streamSettings || {};
+    o.settings.address = LOCAL_NET.hostIp; o.settings.port = u.port;
+    // без явного имени xray взял бы его из адреса, а адрес теперь другой
+    for (const k of ['tlsSettings', 'realitySettings']) if (ss[k] && !ss[k].serverName) ss[k].serverName = u.host;
+    for (const k of ['wsSettings', 'httpupgradeSettings', 'xhttpSettings']) if (ss[k] && !ss[k].host) ss[k].host = (ss.tlsSettings || ss.realitySettings || {}).serverName || u.host;
+    if (ss.grpcSettings && !ss.grpcSettings.authority) ss.grpcSettings.authority = (ss.tlsSettings || ss.realitySettings || {}).serverName || u.host;
+  }
+  for (let p = LOCAL_NET.mcpFrom; p <= LOCAL_NET.mcpTo; p++) j.inbounds.push({ tag: 'mcp-' + p, listen: getH(ws, 'gwIp'), port: p, protocol: 'dokodemo-door', settings: { address: LOCAL_NET.hostIp, port: p, network: 'tcp' } });
+  j.outbounds.push({ tag: 'mcp-out', protocol: 'freedom' });
+  j.routing.rules.unshift({ type: 'field', inboundTag: j.inbounds.filter(x => /^mcp-/.test(x.tag)).map(x => x.tag), outboundTag: 'mcp-out' });
   if (localShareIps(ws).length) {
     // Общая папка: шлюз пересылает 10.77.0.1:8080 на WebDAV-сервер программы на этом ПК
     j.inbounds.push({ tag: 'share-in', listen: getH(ws, 'gwIp'), port: LOCAL_NET.sharePort, protocol: 'dokodemo-door', settings: { address: LOCAL_NET.hostIp, port: davPort, network: 'tcp' } });
@@ -148,6 +169,7 @@ table inet vmforge {
     iifname "@LAN@" udp dport 67 accept
     iifname "@LAN@" icmp type echo-request accept
     iifname "@LAN@" tcp dport ${LOCAL_NET.sharePort} ip saddr @share_src accept
+    iifname "@LAN@" tcp dport ${LOCAL_NET.mcpFrom}-${LOCAL_NET.mcpTo} accept
     iifname "@WAN@" udp sport 67 udp dport 68 accept
   }
 
@@ -164,7 +186,7 @@ table inet vmforge {
     oifname "@WAN@" meta l4proto { tcp, udp } ip daddr . th dport @vpn_ep accept
 ${dns.map(d => `    oifname "@WAN@" ip daddr ${d} meta l4proto { tcp, udp } th dport 53 accept`).join('\n')}
     oifname "@WAN@" udp sport 68 udp dport 67 accept
-    oifname "@WAN@" ip daddr ${LOCAL_NET.hostIp} tcp dport ${davPort} accept
+    oifname "@WAN@" ip daddr ${LOCAL_NET.hostIp} tcp dport { ${davPort}, ${LOCAL_NET.mcpFrom}-${LOCAL_NET.mcpTo} } accept
   }
 }
 `;
@@ -273,7 +295,8 @@ fi
 }
 
 function localGwFiles(ws, env) {
-  const davPort = +env.davPort || 47731;
+  const davPort = +env.davPort || 47731, ups = localUplinks(ws, env.direct);
+  const dns = String(getV(ws, 'bootstrapDns') || '1.1.1.1').split(/[\s,]+/).find(x => /^[\d.]+$/.test(x)) || '1.1.1.1';
   const units = {
     'vmforge-apply.service': `[Unit]\nDescription=VMForge: apply gateway config\nAfter=local-fs.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c 'mkdir -p /mnt/vmf; mountpoint -q /mnt/vmf || mount -t vfat -o ro LABEL=CIDATA /mnt/vmf; exec sh /mnt/vmf/vmforge/apply.sh'\n\n[Install]\nWantedBy=multi-user.target\n`,
     'vmforge-xray.service': `[Unit]\nDescription=VMForge: xray (VLESS)\nAfter=network.target\n\n[Service]\nExecStart=/usr/local/bin/xray run -c /usr/local/etc/xray/config.json\nRestart=always\nRestartSec=3\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n`,
@@ -298,14 +321,14 @@ runcmd:
     'user-data': userData,
     'network-config': `version: 2\nethernets:\n  wan:\n    match:\n      macaddress: '${LOCAL_NET.wanMac}'\n    dhcp4: true\n`,
     'vmforge/apply.sh': localGwApply(ws),
-    'vmforge/config.json': localXray(ws, davPort),
+    'vmforge/config.json': localXray(ws, davPort, env.direct),
     'vmforge/nft.conf': localNft(ws, davPort),
-    'vmforge/servers.list': genServers(ws),
+    'vmforge/servers.list': ups.length ? ['# прямой выход через программу', ...ups.map(u => `${LOCAL_NET.hostIp} ${u.port}`)].join('\n') + '\n' : genServers(ws),
   };
   for (const [n, t] of Object.entries(localNetworkd(ws))) files['vmforge/network/' + n] = t;
   for (const [n, t] of Object.entries(units)) files['vmforge/units/' + n] = t;
   return {
-    files, wanMac: LOCAL_NET.wanMac, lanMac: LOCAL_NET.lanMac,
+    files, uplink: ups.length ? [dns, ...ups.map(u => `${u.port} ${u.host} ${u.to}`)] : [], wanMac: LOCAL_NET.wanMac, lanMac: LOCAL_NET.lanMac,
     memory: Math.max(192, +getH(ws, 'gwMemory') || 256), cores: Math.max(1, +getH(ws, 'gwCores') || 1),
     gwIp: getH(ws, 'gwIp'), outbounds: ws.vpn.outbounds.length, isolate: bool(getH(ws, 'isolateGuests')),
     shareDir: String(getH(ws, 'shareDir') || ''), shareOn: bool(getH(ws, 'shareOn')),

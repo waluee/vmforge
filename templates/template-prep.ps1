@@ -76,7 +76,17 @@ if ($Opt.HighPerf) {
 Step 'Драйверы'
 if ($Opt.Net)  { Add-Driver 'NetKVM' }
 if ($Opt.Scsi) { Add-Driver 'vioscsi' }
-if ($Opt.Gpu)  { Add-Driver 'viogpudo' }
+if ($Opt.Gpu) {
+  Add-Driver 'viogpudo'
+  # служба меняет разрешение вслед за окном на основном ПК
+  $src = Join-Path $virtio "viogpudo\$os\amd64"
+  if ($virtio -and (Test-Path "$src\vgpusrv.exe")) {
+    $dir = Join-Path $env:ProgramData 'DisplayConfig'
+    New-Item $dir -ItemType Directory -Force | Out-Null
+    Copy-Item "$src\vgpusrv.exe", "$src\viogpuap.exe", "$src\viogpures.exe" $dir -Force
+    Push-Location $dir; & "$dir\vgpusrv.exe" -i | Out-Host; Pop-Location
+  }
+}
 
 if ($Opt.VirtioFs) {
   Step 'Общая папка: WinFsp + служба virtiofs'

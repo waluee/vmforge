@@ -2,6 +2,8 @@ using System.Text.Json;
 
 namespace VMForge.Desktop;
 
+public sealed class ShareFolder { public string Name { get; set; } public string Path { get; set; } public bool ReadOnly { get; set; } }
+
 /// <summary>Настройки программы: %APPDATA%\VMForge\settings.json.</summary>
 public sealed class Settings
 {
@@ -14,10 +16,26 @@ public sealed class Settings
 
     public string WindowMode { get; set; } = "window";      // window | fullscreen
     public string ClipboardMode { get; set; } = "both";     // off | toVm | fromVm | both
-    public string Scale { get; set; } = "fit";              // fit | real | remote
+    public string Scale { get; set; } = "remote";           // remote | fit | real
     public string UploadMethod { get; set; } = "auto";      // auto | share | agent
     public string GuestFolder { get; set; } = @"C:\Users\Public\Desktop";
-    public string OnClose { get; set; } = "ask";            // ask | shutdown | keep
+    public string OnClose { get; set; } = "tray";           // tray | ask | shutdown | save | keep
+
+    public string Theme { get; set; } = "auto";             // auto | light | dark
+    public bool AutoRun { get; set; }                       // запуск вместе с Windows (сразу в трей)
+    public string AutoVm { get; set; } = "";                // эту машину включать при запуске программы
+    public bool AutoSave { get; set; } = true;              // при выключении ПК сохранять машины, а не выключать
+    public bool TrayHint { get; set; }                      // подсказка про трей уже показана
+    public bool Direct { get; set; }                        // шлюз выходит через сетевую карту мимо VPN этого ПК
+    public Dictionary<string, List<string>> Devices { get; set; } = new();   // машина → подключённые к ней устройства
+    public Dictionary<string, int> Baud { get; set; } = new();               // COM-порт → скорость
+    public List<string> KnownPorts { get; set; } = new();   // COM-порты, про которые уже спрашивали
+    public Dictionary<string, List<string>> Mcp { get; set; } = new();       // MCP-сервер → машины, которым он разрешён
+    public List<McpManual> McpExtra { get; set; } = new();  // добавлены вручную
+    public Dictionary<string, int> McpPorts { get; set; } = new();           // сервер → его постоянный порт
+    public string McpLink { get; set; } = "";               // путь к mcp-link.exe
+    public List<ShareFolder> Shares { get; set; } = new();  // дополнительные папки ПК на общем диске
+    public int Rev { get; set; }
 
     public string LastVm { get; set; } = "";
     public DateTime LastWhen { get; set; }
@@ -37,10 +55,16 @@ public sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Opt) ?? new Settings();
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Opt) ?? new Settings();
+                // до версии 3 экран растягивался по умолчанию, отсюда размытие
+                if (s.Rev < 1 && s.Scale == "fit") s.Scale = "remote";
+                s.Rev = 1; s.Devices ??= new(); s.Baud ??= new(); s.KnownPorts ??= new(); s.Mcp ??= new(); s.McpExtra ??= new(); s.McpPorts ??= new(); s.Shares ??= new();
+                return s;
+            }
         }
         catch { /* повреждённый файл — начинаем с умолчаний */ }
-        return new Settings();
+        return new Settings { Rev = 1 };
     }
 
     public void Save()

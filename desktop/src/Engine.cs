@@ -16,6 +16,9 @@ public sealed class Running
     public bool GuestShutdown;
     public bool Reboot;                       // гость перезагружается: процесс QEMU нужно запустить заново
     public CancellationTokenSource KeySpam;
+    public string Video = "std";                // какой адаптер достался машине в этом запуске
+    public bool Hibernated, Saving;
+    public readonly SemaphoreSlim QgaGate = new(1, 1);
 }
 
 /// <summary>
@@ -32,18 +35,37 @@ public sealed class Engine : IDisposable
     DavServer dav;
     bool stopping;                            // программа закрывается: машины больше не перезапускать
     public Gateway Gw { get; }
+    public Devices Dev { get; }
+    public McpHub Mcp { get; }
 
     public Engine(Settings s, Action<string, object> emit)
     {
         S = s;
         this.emit = emit;
         Gw = new Gateway(s, this, emit);
+        Dev = new Devices(s, this, emit);
+        Mcp = new McpHub(s, () => emit("mcp", null)) { GatewayPid = () => Gw.Pid };
+        Mcp.Applied += PolicyAll;
     }
 
     public string Root => S.Library;
     public string VmsDir => Path.Combine(Root, "vms");
     public string ImagesDir => Path.Combine(Root, "images");
     public string DefaultShare => Path.Combine(Root, "Shared");
+
+    /// <summary>Размер области экрана машины в пикселях монитора и масштаб Windows на этом ПК.</summary>
+    public (int w, int h, int dpi) ScreenSize = (1600, 900, 96);
+
+    // Свой образ в библиотеке, иначе тот, что положил установщик в {app}\drivers.
+    public string VirtioIso
+    {
+        get
+        {
+            var lib = Path.Combine(ImagesDir, "virtio-win.iso");
+            var bundled = Path.Combine(AppContext.BaseDirectory, "drivers", "virtio-win.iso");
+            return File.Exists(lib) ? lib : File.Exists(bundled) ? bundled : null;
+        }
+    }
 
     /* ================================================================ библиотека */
 
@@ -68,6 +90,12 @@ public sealed class Engine : IDisposable
 
     public Running Run(string id) { lock (sync) return running.TryGetValue(id, out var r) ? r : null; }
     public bool IsRunning(string id) => Run(id) != null;
+    /// <summary>Есть машины, которым нужен шлюз.</summary>
+    public bool NeedsGateway { get { lock (sync) return !stopping && running.Values.Any(r => r.Info.NetPort > 0); } }
+    public List<Running> AllRunning() { lock (sync) return running.Values.ToList(); }
+    void Policy(Running run) { if (run.Info.NetPort > 0) hub?.Policy(run.Info.NetPort, run.Rec.Offline, run.Rec.Kind == "vm" ? Mcp.PortsFor(run.Rec.Id) : new()); }
+    void PolicyAll() { foreach (var r in AllRunning()) Policy(r); }
+    public void SaveRun(Running run) { try { File.WriteAllText(run.Rec.RunFile, JsonSerializer.Serialize(run.Info)); } catch { } }
     public int RunningCount { get { lock (sync) return running.Count; } }
 
     public object View(VmRecord r)
@@ -80,6 +108,7 @@ public sealed class Engine : IDisposable
         {
             r.Id, r.Kind, r.Name, r.Hostname, r.Preset, r.Ip, r.Mac, r.Outbound, r.CpuModel, r.Memory, r.Vcpu, r.Clipboard, r.Share, r.ShareLetter,
             r.Template, r.CloneKind, r.Pending, r.Created, r.LastStart, r.State, r.Edition, r.Iso, r.Net, r.DiskSize, r.ProfileId,
+            r.Saved, r.Offline, r.Sound, r.Mic, r.Video, r.VideoReady, r.VideoError, saving = run?.Saving == true,
             status = run?.Status ?? "stopped", accel = run?.Accel ?? "", diskBytes = size, netRx, netTx, diskPath = r.Disk,
         };
     }
@@ -140,7 +169,7 @@ public sealed class Engine : IDisposable
         var r = new VmRecord
         {
             Kind = "template", Name = Str(spec, "name") ?? "win-golden", Edition = Str(spec, "edition"),
-            Iso = iso, Virtio = Str(spec, "virtio"), Net = Str(spec, "net") ?? "nat", DiskSize = Math.Max(24, Int(spec, "diskSize")),
+            Iso = iso, Virtio = Str(spec, "virtio"), Video = Str(spec, "video"), Net = Str(spec, "net") ?? "nat", DiskSize = Math.Max(24, Int(spec, "diskSize")),
             Mac = Str(spec, "mac"), Ip = Str(spec, "ip"), Args = Strings(spec.GetProperty("args")), Clipboard = false, State = "new",
         };
         r.DiskDir = DiskDirFrom(spec, 20L << 30);
@@ -171,7 +200,8 @@ public sealed class Engine : IDisposable
             Mac = Str(spec, "mac"), Outbound = Str(spec, "outbound"), CpuModel = Str(spec, "cpuModel"), Memory = Int(spec, "memory"),
             Vcpu = Int(spec, "vcpu"), Clipboard = Bool(spec, "clipboard"), Share = Bool(spec, "share"), ShareLetter = Str(spec, "shareLetter") ?? "S",
             Args = Strings(spec.GetProperty("args")), Template = t.Id, CloneKind = Str(spec, "clone") == "full" ? "full" : "linked",
-            Pending = true, WantSnapshot = Bool(spec, "snapshot"), ProfileId = Str(spec, "id"),
+            Video = Str(spec, "video"), Sound = Bool(spec, "sound"), Mic = Bool(spec, "mic"),
+            DiskSize = Math.Max(t.DiskSize, Int(spec, "diskGrow")), Pending = true, WantSnapshot = Bool(spec, "snapshot"), ProfileId = Str(spec, "id"),
             Profile = spec.TryGetProperty("profile", out var pj) ? JsonNode.Parse(pj.GetRawText()) : null,
         };
         long tplBytes = 0; try { tplBytes = new FileInfo(t.Disk).Length; } catch { }
@@ -279,9 +309,11 @@ public sealed class Engine : IDisposable
             catch (Exception e) { throw new VmfException($"Порт {S.DavPort}/TCP для общей папки занят ({e.Message})."); }
         }
         else if (!string.Equals(dav.Root.TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) dav.SetRoot(root);
+        ApplyShares();
     }
 
     public string ShareRoot => dav?.Root;
+    public void ApplyShares() => dav?.SetMounts(S.Shares.Select(f => new DavServer.Mount(f.Name, f.Path, f.ReadOnly)));
 
     /* ================================================================ запуск */
 
@@ -359,8 +391,18 @@ public sealed class Engine : IDisposable
         Progress(r.Id, "qemu", "Запуск машины в QEMU…");
         Qemu.RepairUefiVars(S, r.Vars);
         var args = CommonArgs(r, ri);
+        var video = VideoFor(r);
         bool nic = r.Kind == "vm" || r.Net != "none";
         args.AddRange(HwArgs(r, nic));
+        SetVideo(args, r, video);
+        int slots = r.Kind != "vm" ? 0 : r.Saved ? r.SerialSlots : Dev.Slots(r.Id);
+        if (slots != r.SerialSlots) { r.SerialSlots = slots; r.Save(); }
+        for (int i = 0; i < slots; i++)
+        {
+            int port = Qemu.FreeTcpPort(); ri.Serial.Add(new SerialSlot { Port = port });
+            args.AddRange(new[] { "-chardev", $"socket,id=ser{i},host=127.0.0.1,port={port},server=on,wait=off", "-device", $"isa-serial,chardev=ser{i}" });
+        }
+        if (r.Kind == "vm" && r.Sound) args.AddRange(SoundArgs(r));
         if (viaGw) args.AddRange(new[] { "-netdev", $"dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={ri.NetPort},remote.type=inet,remote.host=127.0.0.1,remote.port={Hub.ListenPort}" });
         else if (nic) args.AddRange(new[] { "-netdev", "user,id=n0" });
 
@@ -385,8 +427,9 @@ public sealed class Engine : IDisposable
         try { p = Process.Start(psi)!; }
         catch (Exception e) { if (viaGw) Hub.Detach(ri.NetPort); throw new VmfException("Не удалось запустить QEMU: " + e.Message); }
         ri.Pid = p.Id;
-        var run = new Running { Rec = r, Info = ri, Proc = p };
+        var run = new Running { Rec = r, Info = ri, Proc = p, Video = video };
         lock (sync) running[r.Id] = run;
+        Policy(run);
         PipeLog(p, r.LogFile);
         p.EnableRaisingEvents = true;
         p.Exited += (_, _) => _ = OnExit(run);
@@ -405,14 +448,91 @@ public sealed class Engine : IDisposable
         if (run.Accel == "tcg" && S.Accel == "auto") Log.Warn("vm:" + r.Id, "WHPX недоступен, машина работает без ускорения: " + LastLog(r.LogFile));
         File.WriteAllText(r.RunFile, JsonSerializer.Serialize(ri));
         r.LastStart = DateTime.Now;
+        r.Saved = false;
         r.Save();
         if (r.Kind == "template")
         {
             if (r.State == "new") { r.State = "installing"; r.Save(); }
             BeginInstall(run);
         }
+        Log.Event($"«{r.Name}» запущена");
         emit("library", null);
+        if (r.Kind == "vm" && video == "virtio" && !r.VideoReady) _ = EnsureDisplay(run);
+        if (r.GrowPending) _ = GrowPartition(run);
+        if (r.Kind == "vm") _ = Dev.Restore(r.Id);
         return run;
+    }
+
+    /* ================================================================ экран и звук */
+
+    /// <summary>
+    /// «Авто»: VirtIO GPU, если его драйвер уже стоит или его есть откуда поставить. Иначе стандартный адаптер —
+    /// у него разрешение задаётся один раз при включении.
+    /// </summary>
+    string VideoFor(VmRecord r)
+    {
+        var mode = r.Video;
+        if (string.IsNullOrEmpty(mode)) try { mode = r.Profile?["v"]?["vga"]?.GetValue<string>(); } catch { }
+        if (mode is "std" or "virtio" or "qxl") return mode;
+        if (r.Kind == "template") return !string.IsNullOrWhiteSpace(r.Virtio) && File.Exists(r.Virtio) ? "virtio" : "std";
+        return r.VideoReady || string.IsNullOrEmpty(r.VideoError) && VirtioIso != null ? "virtio" : "std";
+    }
+
+    void SetVideo(List<string> args, VmRecord r, string video)
+    {
+        int i = args.FindIndex(x => x.StartsWith("VGA,") || x == "VGA" || x.StartsWith("virtio-vga") || x.StartsWith("qxl-vga"));
+        if (i < 0) return;
+        // первые кадры установки и загрузки мельче: экран установщика в 4K нечитаем
+        var (w, h, _) = ScreenSize;
+        w = Math.Clamp(w / 8 * 8, 1024, 3840); h = Math.Clamp(h / 2 * 2, 720, 2160);
+        if (video == "virtio") args[i] = $"virtio-vga,xres={w},yres={h}";
+        else if (video == "std") args[i] = $"VGA,vgamem_mb=64,xres={w},yres={h}";
+    }
+
+    static string[] SoundArgs(VmRecord r) => new[]
+    {
+        "-audiodev", "dsound,id=snd0,out.buffer-length=60000,in.buffer-length=60000",
+        "-device", "ich9-intel-hda,id=hda0", "-device", (r.Mic ? "hda-duplex" : "hda-output") + ",bus=hda0.0,audiodev=snd0",
+    };
+
+    /// <summary>Доставить драйвер экрана в уже созданную машину, как только в ней отвечает агент.</summary>
+    async Task EnsureDisplay(Running run)
+    {
+        var id = run.Rec.Id; var tag = "vm:" + id; int fails = 0;
+        for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromMinutes(40) && Run(id) == run; await Task.Delay(8000))
+        {
+            if (run.Status != "running") continue;
+            try
+            {
+                using var q = await Qga.Open(run, 4000);
+                var st = await GuestDisplay.Look(q);
+                if (!st.User) continue;                 // Windows ещё настраивается
+                if (!st.Device) return;
+                if (!st.Ok)
+                {
+                    var iso = VirtioIso;
+                    if (iso == null) { if (st.Driver) return; throw new VmfException("нет virtio-win.iso"); }
+                    Log.Info(tag, "Экран: ставлю драйвер, было " + st.Raw);
+                    emit("display", new { id, state = "install" });
+                    st = await GuestDisplay.Install(q, iso, st.Build, ScreenSize.dpi);
+                    Log.Info(tag, "Экран: стало " + st.Raw);
+                    if (!st.Ok) throw new VmfException("драйвер не принят: " + st.Raw);
+                }
+                var r = Get(id); r.VideoReady = true; r.VideoError = null; r.Save();
+                run.Rec.VideoReady = true;
+                emit("display", new { id, state = "ready" });
+                return;
+            }
+            catch (Exception e) when (e.Message.StartsWith("Агент")) { }     // Windows ещё загружается
+            catch (Exception e)
+            {
+                Log.Warn(tag, "Экран: " + e.Message);
+                if (++fails < 3) continue;
+                try { var r = Get(id); r.VideoError = e.Message; r.Save(); } catch { }
+                emit("display", new { id, state = "failed" });
+                return;
+            }
+        }
     }
 
     void Progress(string id, string step, string text) { Log.Info("vm:" + id, text); EmitProgress(id, step, text); }
@@ -484,6 +604,7 @@ public sealed class Engine : IDisposable
                 if (!run.Reboot) break;
                 emit("vmStatus", new { id = run.Rec.Id, status = run.Status, reboot = true });
                 return;
+            case "SUSPEND_DISK": run.Hibernated = true; return;
             case "STOP": run.Status = "paused"; break;
             case "RESUME": run.Status = "running"; break;
             default: return;
@@ -568,6 +689,7 @@ public sealed class Engine : IDisposable
         // причина выключения приходит по QMP и может прочитаться чуть позже выхода процесса
         for (int i = 0; i < 10 && !run.Reboot && !run.GuestShutdown; i++) await Task.Delay(100);
         lock (sync) running.Remove(run.Rec.Id);
+        Dev.Stopped(run.Rec.Id);
         if (run.Info.NetPort > 0) hub?.Detach(run.Info.NetPort);
         run.Qmp?.Dispose();
         int code = 0; try { code = run.Proc.ExitCode; } catch { }
@@ -591,11 +713,13 @@ public sealed class Engine : IDisposable
         }
         if (code != 0) Log.Error("vm:" + run.Rec.Id, $"QEMU завершился с кодом {code}: {LastLog(run.Rec.LogFile)}");
         else Log.Info("vm:" + run.Rec.Id, "машина выключена" + (run.GuestShutdown ? " (из самой Windows)" : ""));
+        Log.Event(code != 0 ? $"«{run.Rec.Name}» остановилась с ошибкой" : run.Hibernated ? $"«{run.Rec.Name}» сохранена" : $"«{run.Rec.Name}» выключена");
         try { File.Delete(run.Rec.RunFile); } catch { }
         VmRecord r;
         try { r = Get(run.Rec.Id); } catch { emit("library", null); return; }
         bool restart = false;
-        if (r.Kind == "template" && r.State == "installing" && run.GuestShutdown)
+        if (run.Hibernated) { r.Saved = true; r.Save(); Log.Info("vm:" + r.Id, "Windows сохранена"); }
+        if (r.Kind == "template" && r.State == "installing" && run.GuestShutdown && !run.Hibernated)
         {
             // sysprep выключил машину — образ готов
             r.State = "ready";
@@ -603,7 +727,7 @@ public sealed class Engine : IDisposable
             try { File.SetAttributes(r.Disk, File.GetAttributes(r.Disk) | FileAttributes.ReadOnly); } catch { }
             emit("toast", new { text = $"Образ «{r.Name}» готов. Теперь из него можно создавать машины." });
         }
-        else if (r.Kind == "vm" && r.Pending && run.GuestShutdown)
+        else if (r.Kind == "vm" && r.Pending && run.GuestShutdown && !run.Hibernated)
         {
             r.Pending = false;
             r.Save();
@@ -630,12 +754,12 @@ public sealed class Engine : IDisposable
             Process p = null;
             try { p = Process.GetProcessById(ri.Pid); if (!p.ProcessName.StartsWith("qemu-system", StringComparison.OrdinalIgnoreCase)) p = null; } catch { }
             if (p == null) { try { File.Delete(r.RunFile); } catch { } continue; }
-            var run = new Running { Rec = r, Info = ri, Proc = p };
+            var run = new Running { Rec = r, Info = ri, Proc = p, Video = VideoFor(r) };
             lock (sync) running[r.Id] = run;
-            if (ri.NetPort > 0) { try { Hub.Attach(ri.NetPort, r.Id, false); } catch { } }
+            if (ri.NetPort > 0) { try { Hub.Attach(ri.NetPort, r.Id, false); Policy(run); } catch { } }
             p.EnableRaisingEvents = true;
             p.Exited += (_, _) => _ = OnExit(run);
-            try { await Attach(run); } catch { lock (sync) running.Remove(r.Id); }
+            try { await Attach(run); if (r.Kind == "vm" && run.Video == "virtio" && !r.VideoReady) _ = EnsureDisplay(run); } catch { lock (sync) running.Remove(r.Id); }
         }
         await Gw.Reattach();
         // общая папка и изоляция нужны работающим машинам сразу, без ожидания следующего запуска
@@ -651,6 +775,11 @@ public sealed class Engine : IDisposable
             case "reset":
                 await run.Qmp.Exec("system_reset");   // дальше сработает перезапуск в OnExit
                 break;
+            case "restart":
+                try { using var q = await Qga.Open(run, 3000); await q.Send("guest-shutdown", new { mode = "reboot" }); await Task.Delay(500); }
+                catch (VmfException) { throw new VmfException("Windows не отвечает на просьбу перезагрузиться. Попробуйте сброс питания."); }
+                break;
+            case "hibernate": await Hibernate(run); break;
             case "pause": await run.Qmp.Exec("stop"); break;
             case "resume": await run.Qmp.Exec("cont"); break;
             case "poweroff":
@@ -661,6 +790,102 @@ public sealed class Engine : IDisposable
                 break;
             default: throw new VmfException("Неизвестное действие");
         }
+    }
+
+    /// <summary>Сохранить Windows вместе с открытыми программами и выключить машину.</summary>
+    async Task Hibernate(Running run)
+    {
+        if (run.Rec.Kind != "vm") throw new VmfException("Образ сохранять нельзя");
+        run.Saving = true; emit("library", null);
+        try
+        {
+            using var q = await Qga.Open(run, 3000);
+            var (code, text) = await q.Shell("$r = (powercfg.exe /hibernate on 2>&1 | Out-String); if ($LASTEXITCODE) { $r; exit 1 }; Start-Process shutdown.exe -ArgumentList '/h', '/f' -WindowStyle Hidden; 'ok'", 30000);
+            if (code != 0) throw new VmfException("Windows в машине не поддержала сохранение: " + text);
+        }
+        catch (IOException) { }          // машина уже засыпает
+        catch { run.Saving = false; emit("library", null); throw; }
+    }
+
+    /// <summary>Сохранить машину, а если не вышло — выключить. true — процесс QEMU завершился.</summary>
+    public async Task<bool> SaveOrStop(Running run, bool save, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        if (save)
+        {
+            try { await Hibernate(run); while (sw.ElapsedMilliseconds < timeoutMs * 2 / 3) { if (run.Proc.HasExited) return true; await Task.Delay(300); } }
+            catch (Exception e) { Log.Warn("vm:" + run.Rec.Id, "сохранение: " + e.Message); }
+        }
+        try { await run.Qmp.Exec("system_powerdown", null, 3000); } catch { }
+        while (sw.ElapsedMilliseconds < timeoutMs) { if (run.Proc.HasExited) return true; await Task.Delay(300); }
+        return run.Proc.HasExited;
+    }
+
+    /// <summary>Выключить все машины, сохранив открытые программы, где это возможно.</summary>
+    public async Task SaveAll(bool save, int timeoutMs)
+    {
+        stopping = true;
+        await Task.WhenAll(AllRunning().Select(r => SaveOrStop(r, save && r.Rec.Kind == "vm" && !r.Rec.Pending, timeoutMs)));
+        await Gw.Stop();
+    }
+
+    /// <summary>Интернет машины: действует сразу, шлюз не перезапускается.</summary>
+    public void SetOffline(string id, bool off)
+    {
+        var r = Get(id); r.Offline = off; r.Save();
+        if (Run(id) is { } run) { run.Rec.Offline = off; Policy(run); }
+        Log.Event($"«{r.Name}»: интернет {(off ? "выключен" : "включён")}");
+        emit("library", null);
+    }
+
+    /// <summary>Изменить уже созданную машину. Диск можно только увеличить.</summary>
+    public async Task Configure(string id, JsonElement a)
+    {
+        var r = Get(id);
+        if (r.Kind != "vm") throw new VmfException("Образ настраивается в редакторе");
+        if (IsRunning(id)) throw new VmfException("Сначала выключите машину");
+        bool hw = false;
+        if (Int(a, "memory") is > 0 and var mem) { if (mem < 1024) throw new VmfException("Памяти нужно не меньше 1 ГБ"); hw |= mem != r.Memory; r.Memory = mem; Arg(r, "-m", mem.ToString()); }
+        if (Int(a, "vcpu") is > 0 and var cpu)
+        {
+            if (cpu > Environment.ProcessorCount) throw new VmfException($"У этого ПК только {Environment.ProcessorCount} потоков");
+            if (cpu != r.Vcpu) { hw = true; int i = Array.IndexOf(r.Args, "-smp"); int thr = i >= 0 && r.Args[i + 1].Contains("threads=2") && cpu % 2 == 0 ? 2 : 1; r.Vcpu = cpu; Arg(r, "-smp", $"{cpu},sockets=1,cores={cpu / thr},threads={thr},maxcpus={cpu}"); }
+        }
+        if (Settings.In(Str(a, "video"), "auto", "std", "virtio", "qxl")) { hw |= r.Video != Str(a, "video"); r.Video = Str(a, "video"); if (r.Video == "auto") r.VideoError = null; }
+        bool Flag(string k, bool old) { if (!a.TryGetProperty(k, out var v) || v.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return old; return v.GetBoolean(); }
+        var was = (r.Sound, r.Mic, r.Clipboard);
+        r.Sound = Flag("sound", r.Sound); r.Mic = Flag("mic", r.Mic) && r.Sound; r.Clipboard = Flag("clipboard", r.Clipboard);
+        hw |= was != (r.Sound, r.Mic, r.Clipboard);
+        // сохранённый сеанс помнит прежнее железо, продолжать его с новым нельзя
+        if (hw && r.Saved) throw new VmfException("Машина сохранена вместе с программами. Запустите её и выключите обычным способом, потом меняйте настройки.");
+        if (Int(a, "disk") is > 0 and var gb)
+        {
+            var info = JsonNode.Parse(await Qemu.RunImg(S, "info", "-U", "--output=json", r.Disk)); long now = info?["virtual-size"]?.GetValue<long>() ?? 0;
+            if (gb < now >> 30) throw new VmfException($"Диск можно только увеличить, сейчас {now >> 30} ГБ");
+            if (gb > now >> 30)
+            {
+                if (r.Saved) throw new VmfException("Сначала запустите машину и выключите её обычным способом");
+                await Qemu.RunImg(S, "resize", "-q", r.Disk, gb + "G"); r.GrowPending = true; r.DiskSize = gb;
+            }
+        }
+        r.Save(); emit("library", null);
+    }
+    static void Arg(VmRecord r, string key, string value) { int i = Array.IndexOf(r.Args, key); if (i >= 0 && i + 1 < r.Args.Length) r.Args[i + 1] = value; else r.Args = r.Args.Append(key).Append(value).ToArray(); }
+
+    public async Task<int> DiskGb(string id) => (int)((JsonNode.Parse(await Qemu.RunImg(S, "info", "-U", "--output=json", Get(id).Disk))?["virtual-size"]?.GetValue<long>() ?? 0) >> 30);
+
+    async Task GrowPartition(Running run)
+    {
+        var id = run.Rec.Id;
+        for (var sw = Stopwatch.StartNew(); sw.Elapsed < TimeSpan.FromMinutes(15) && Run(id) == run; await Task.Delay(10000))
+            try
+            {
+                using var q = await Qga.Open(run, 4000);
+                var (code, text) = await q.Shell("$ErrorActionPreference='Stop'; $m=(Get-PartitionSupportedSize -DriveLetter C).SizeMax; if ($m -gt (Get-Partition -DriveLetter C).Size + 64MB) { Resize-Partition -DriveLetter C -Size $m }; 'ok'", 90000);
+                if (code != 0) { Log.Warn("vm:" + id, "раздел C: не расширен: " + text); return; }
+                var r = Get(id); r.GrowPending = false; r.Save(); Log.Event($"«{r.Name}»: диск C: расширен"); return;
+            }
+            catch (Exception e) { if (!e.Message.StartsWith("Агент")) Log.Warn("vm:" + id, e.Message); }
     }
 
     public async Task SendKeys(string id, string[] keys)
@@ -698,6 +923,8 @@ public sealed class Engine : IDisposable
         List<Running> list;
         lock (sync) list = running.Values.ToList();
         try { Task.Run(() => Task.WhenAll(list.Select(r => r.Qmp?.Exec("set-action", new { reboot = "reset" }, 2000) ?? Task.FromResult<JsonNode>(null)))).Wait(2500); } catch { }
+        Dev.Dispose();
+        Mcp.Dispose();
         hub?.Dispose();
         dav?.Dispose();
     }

@@ -10,7 +10,11 @@ namespace VMForge.Desktop;
 /// </summary>
 public sealed class NetHub : IDisposable
 {
-    sealed class Port { public string Owner; public bool Gateway; public IPEndPoint Ep; public long RxFrames, TxFrames; }
+    sealed class Port { public string Owner; public bool Gateway; public IPEndPoint Ep; public long RxFrames, TxFrames; public bool Offline; public HashSet<int> Mcp = new(); }
+
+    /// <summary>Порты шлюза, за которыми стоят MCP-серверы этого ПК. По умолчанию закрыты для всех машин.</summary>
+    public const int McpFrom = 47781, McpTo = 47796;
+    const int SharePort = 8080;
 
     readonly UdpClient udp;
     readonly Dictionary<int, Port> ports = new();          // UDP-порт ВМ → участник
@@ -57,6 +61,33 @@ public sealed class NetHub : IDisposable
         lock (sync) ports[vmPort] = new Port { Owner = owner, Gateway = gateway, Ep = new IPEndPoint(IPAddress.Loopback, vmPort) };
     }
 
+    /// <summary>Что можно машине: интернет и какие порты MCP.</summary>
+    public void Policy(int vmPort, bool offline, IEnumerable<int> mcp)
+    {
+        lock (sync) if (ports.TryGetValue(vmPort, out var p)) { p.Offline = offline; p.Mcp = mcp.ToHashSet(); }
+    }
+
+    /// <summary>Пропустить ли кадр, который отправила машина.</summary>
+    static bool Allowed(Port src, byte[] f)
+    {
+        int type = f[12] << 8 | f[13];
+        if (type == 0x0806) return true;                                             // ARP
+        if (type != 0x0800 || f.Length < 34) return !src.Offline && type != 0x8100;
+        int ihl = (f[14] & 15) * 4, l4 = 14 + ihl, proto = f[23];
+        if (ihl < 20) return false;
+        bool frag = ((f[20] << 8 | f[21]) & 0x3fff) != 0;
+        if (proto == 17 && !frag && f.Length >= l4 + 4 && (f[l4 + 2] << 8 | f[l4 + 3]) == 67) return true;     // DHCP
+        // порты MCP проверяются в каждом пакете, поэтому обрывки TCP не пропускаем: в них порта не видно
+        if (proto == 6)
+        {
+            if (frag || f.Length < l4 + 4) return false;
+            int port = f[l4 + 2] << 8 | f[l4 + 3];
+            if (port is >= McpFrom and <= McpTo) return src.Mcp.Contains(port);
+            if (port == SharePort) return true;
+        }
+        return !src.Offline;
+    }
+
     public void Detach(int vmPort)
     {
         lock (sync)
@@ -85,6 +116,7 @@ public sealed class NetHub : IDisposable
             {
                 if (!ports.TryGetValue(r.RemoteEndPoint.Port, out var src)) continue;   // чужой отправитель
                 src.RxFrames++;
+                if (!src.Gateway && !Allowed(src, buf)) continue;
                 Dump(buf);
                 long dst = Mac(buf, 0), from = Mac(buf, 6);
                 if ((buf[6] & 1) == 0) macTable[from] = r.RemoteEndPoint.Port;
