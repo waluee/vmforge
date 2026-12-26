@@ -4,9 +4,13 @@
  * Licensed under MPL 2.0 or any later version (see LICENSE.txt)
  */
 
-import { supportsCursorURIs, isTouchDevice } from './browser.js';
+import { supportsCursorURIs } from './browser.js';
 
-const useFallback = !supportsCursorURIs || isTouchDevice;
+// VMForge: на ПК с сенсорным экраном тоже нужен системный курсор, рисованный отстаёт от мыши
+const useFallback = !supportsCursorURIs;
+
+// Chromium заменяет свой курсор обычной стрелкой, если картинка хоть немного выходит за край окна:
+// там её рисует сама страница (см. _updateEdge)
 
 export default class Cursor {
     constructor() {
@@ -35,6 +39,13 @@ export default class Cursor {
             'mousemove': this._handleMouseMove.bind(this),
             'mouseup': this._handleMouseUp.bind(this),
         };
+
+        // VMForge: у края окна курсор дорисовывается этой картинкой
+        this._image = null;
+        this._edge = null;
+        this._point = null;
+        this._edgeMove = (ev) => { this._point = [ev.clientX, ev.clientY]; this._updateEdge(); };
+        this._edgeLeave = () => { if (document.captureElement) { return; } this._point = null; this._updateEdge(); };
     }
 
     attach(target) {
@@ -52,6 +63,9 @@ export default class Cursor {
             this._target.addEventListener('mouseleave', this._eventHandlers.mouseleave, options);
             this._target.addEventListener('mousemove', this._eventHandlers.mousemove, options);
             this._target.addEventListener('mouseup', this._eventHandlers.mouseup, options);
+        } else {
+            this._target.addEventListener('mousemove', this._edgeMove, true);
+            this._target.addEventListener('mouseleave', this._edgeLeave, true);
         }
 
         this.clear();
@@ -72,6 +86,11 @@ export default class Cursor {
             if (document.contains(this._canvas)) {
                 document.body.removeChild(this._canvas);
             }
+        } else {
+            this._target.removeEventListener('mousemove', this._edgeMove, true);
+            this._target.removeEventListener('mouseleave', this._edgeLeave, true);
+            this._image = null;
+            this._updateEdge();
         }
 
         this._target = null;
@@ -80,6 +99,11 @@ export default class Cursor {
     change(rgba, hotx, hoty, w, h) {
         if ((w === 0) || (h === 0)) {
             this.clear();
+            return;
+        }
+
+        if (!useFallback) {
+            this._changeNative(rgba, hotx, hoty, w, h);
             return;
         }
 
@@ -97,16 +121,77 @@ export default class Cursor {
         ctx.clearRect(0, 0, w, h);
         ctx.putImageData(img, 0, 0);
 
-        if (useFallback) {
-            this._updatePosition();
-        } else {
-            let url = this._canvas.toDataURL();
-            this._target.style.cursor = 'url(' + url + ')' + hotx + ' ' + hoty + ', default';
+        this._updatePosition();
+    }
+
+    // VMForge: из картинки 64x64 берётся только видимая часть, точка в точку на любом масштабе Windows
+    _changeNative(rgba, hotx, hoty, w, h) {
+        let x0 = w, y0 = h, x1 = -1, y1 = -1;
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                if (rgba[(y * w + x) * 4 + 3]) {
+                    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+                    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+                }
+            }
         }
+        // машина прислала пустую картинку: лучше обычная стрелка, чем никакого курсора
+        if (x1 < 0) {
+            this.clear();
+            return;
+        }
+        // точка щелчка обязана попасть внутрь картинки
+        hotx = Math.min(hotx, w - 1); hoty = Math.min(hoty, h - 1);
+        x0 = Math.min(x0, hotx); x1 = Math.max(x1, hotx);
+        y0 = Math.min(y0, hoty); y1 = Math.max(y1, hoty);
+
+        const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+        this._canvas.width = cw;
+        this._canvas.height = ch;
+        this._canvas.getContext('2d').putImageData(
+            new ImageData(new Uint8ClampedArray(rgba), w, h), -x0, -y0, x0, y0, cw, ch);
+
+        const ratio = window.devicePixelRatio || 1;
+        const url = this._canvas.toDataURL();
+        const hx = (hotx - x0) / ratio, hy = (hoty - y0) / ratio;
+        this._css = 'image-set(url(' + url + ') ' + ratio + 'x) ' + hx + ' ' + hy + ', default';
+        this._image = { url, hx, hy, w: cw / ratio, h: ch / ratio };
+        this._target.style.cursor = this._css;
+        this._updateEdge();
+    }
+
+    _updateEdge() {
+        const b = this._image, p = this._point;
+        const over = b && p && (p[0] - b.hx < 1 || p[1] - b.hy < 1 ||
+                                p[0] - b.hx + b.w > window.innerWidth - 1 ||
+                                p[1] - b.hy + b.h > window.innerHeight - 1);
+        if (!over) {
+            if (this._edge) {
+                this._edge.remove();
+                this._edge = null;
+                if (b) { this._target.style.cursor = this._css; }
+            }
+            return;
+        }
+        if (!this._edge) {
+            this._edge = document.createElement('img');
+            this._edge.style.cssText = 'position:fixed;left:0;top:0;z-index:5;pointer-events:none;user-select:none';
+            document.body.appendChild(this._edge);
+        }
+        if (this._edge.src !== b.url) { this._edge.src = b.url; }
+        this._edge.style.width = b.w + 'px';
+        this._edge.style.height = b.h + 'px';
+        const ratio = window.devicePixelRatio || 1;   // ровно по точкам монитора, иначе край смазан
+        const snap = v => Math.round(v * ratio) / ratio;
+        this._edge.style.transform = 'translate(' + snap(p[0] - b.hx) + 'px,' + snap(p[1] - b.hy) + 'px)';
+        this._target.style.cursor = 'none';
     }
 
     clear() {
-        this._target.style.cursor = 'none';
+        // VMForge: пока форма неизвестна, виден обычный курсор ПК
+        this._target.style.cursor = useFallback ? 'none' : 'default';
+        this._image = null;
+        this._updateEdge();
         this._canvas.width = 0;
         this._canvas.height = 0;
         this._position.x = this._position.x + this._hotSpot.x;

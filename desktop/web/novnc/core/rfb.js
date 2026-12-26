@@ -574,28 +574,29 @@ export default class RFB extends EventTargetMixin {
 
         this._gestures.attach(this._canvas);
 
-        this._cursor.attach(this._canvas);
+        // VMForge: мышь слушает вся область экрана, иначе в узких полях вокруг картинки она теряется
+        this._cursor.attach(this._screen);
         this._refreshCursor();
 
         // Monitor size changes of the screen element
         this._resizeObserver.observe(this._screen);
 
         // Always grab focus on some kind of click event
-        this._canvas.addEventListener("mousedown", this._eventHandlers.focusCanvas);
+        this._screen.addEventListener("mousedown", this._eventHandlers.focusCanvas);
         this._canvas.addEventListener("touchstart", this._eventHandlers.focusCanvas);
 
         // Mouse events
-        this._canvas.addEventListener('mousedown', this._eventHandlers.handleMouse);
-        this._canvas.addEventListener('mouseup', this._eventHandlers.handleMouse);
-        this._canvas.addEventListener('mousemove', this._eventHandlers.handleMouse);
+        this._screen.addEventListener('mousedown', this._eventHandlers.handleMouse);
+        this._screen.addEventListener('mouseup', this._eventHandlers.handleMouse);
+        this._screen.addEventListener('mousemove', this._eventHandlers.handleMouse);
         // Prevent middle-click pasting (see handler for why we bind to document)
-        this._canvas.addEventListener('click', this._eventHandlers.handleMouse);
+        this._screen.addEventListener('click', this._eventHandlers.handleMouse);
         // preventDefault() on mousedown doesn't stop this event for some
         // reason so we have to explicitly block it
-        this._canvas.addEventListener('contextmenu', this._eventHandlers.handleMouse);
+        this._screen.addEventListener('contextmenu', this._eventHandlers.handleMouse);
 
         // Wheel events
-        this._canvas.addEventListener("wheel", this._eventHandlers.handleWheel);
+        this._screen.addEventListener("wheel", this._eventHandlers.handleWheel);
 
         // Gesture events
         this._canvas.addEventListener("gesturestart", this._eventHandlers.handleGesture);
@@ -611,13 +612,13 @@ export default class RFB extends EventTargetMixin {
         this._canvas.removeEventListener("gesturestart", this._eventHandlers.handleGesture);
         this._canvas.removeEventListener("gesturemove", this._eventHandlers.handleGesture);
         this._canvas.removeEventListener("gestureend", this._eventHandlers.handleGesture);
-        this._canvas.removeEventListener("wheel", this._eventHandlers.handleWheel);
-        this._canvas.removeEventListener('mousedown', this._eventHandlers.handleMouse);
-        this._canvas.removeEventListener('mouseup', this._eventHandlers.handleMouse);
-        this._canvas.removeEventListener('mousemove', this._eventHandlers.handleMouse);
-        this._canvas.removeEventListener('click', this._eventHandlers.handleMouse);
-        this._canvas.removeEventListener('contextmenu', this._eventHandlers.handleMouse);
-        this._canvas.removeEventListener("mousedown", this._eventHandlers.focusCanvas);
+        this._screen.removeEventListener("wheel", this._eventHandlers.handleWheel);
+        this._screen.removeEventListener('mousedown', this._eventHandlers.handleMouse);
+        this._screen.removeEventListener('mouseup', this._eventHandlers.handleMouse);
+        this._screen.removeEventListener('mousemove', this._eventHandlers.handleMouse);
+        this._screen.removeEventListener('click', this._eventHandlers.handleMouse);
+        this._screen.removeEventListener('contextmenu', this._eventHandlers.handleMouse);
+        this._screen.removeEventListener("mousedown", this._eventHandlers.focusCanvas);
         this._canvas.removeEventListener("touchstart", this._eventHandlers.focusCanvas);
         this._resizeObserver.disconnect();
         this._keyboard.ungrab();
@@ -789,6 +790,10 @@ export default class RFB extends EventTargetMixin {
             this._display.autoscale(size.w, size.h);
         } else {
             this._display.scale = 1 / ratio;
+        }
+        if (this._cursorRatio !== ratio) {
+            this._cursorRatio = ratio;
+            this._refreshCursor();
         }
         const exact = Math.abs(this._display.scale * ratio - 1) < 0.0005;
         this._canvas.style.imageRendering = exact ? 'pixelated' : 'auto';
@@ -1108,7 +1113,22 @@ export default class RFB extends EventTargetMixin {
         return bmask;
     }
 
+    // VMForge: поля шире нескольких точек и полосы прокрутки экрану машины не принадлежат
+    _outsideCanvas(ev) {
+        if (ev.target !== this._screen || document.captureElement) {
+            return false;
+        }
+        const b = this._canvas.getBoundingClientRect(), s = this._screen.getBoundingClientRect();
+        return ev.clientX < b.left - 12 || ev.clientX > b.right + 12 ||
+               ev.clientY < b.top - 12 || ev.clientY > b.bottom + 12 ||
+               ev.clientX >= s.left + this._screen.clientWidth ||
+               ev.clientY >= s.top + this._screen.clientHeight;
+    }
+
     _handleMouse(ev) {
+        if (this._outsideCanvas(ev)) {
+            return;
+        }
         /*
          * We don't check connection status or viewOnly here as the
          * mouse events might be used to control the viewport
@@ -1120,7 +1140,7 @@ export default class RFB extends EventTargetMixin {
              *       to fire properly for the target element so we have
              *       to listen on the document element instead.
              */
-            if (ev.target !== this._canvas) {
+            if (ev.target !== this._canvas && ev.target !== this._screen) {
                 return;
             }
         }
@@ -1172,7 +1192,7 @@ export default class RFB extends EventTargetMixin {
                     }
                 }
                 if (down) {
-                    setCapture(this._canvas);
+                    setCapture(this._screen);
                 }
                 this._handleMouseButton(pos.x, pos.y, bmask);
                 break;
@@ -1252,6 +1272,9 @@ export default class RFB extends EventTargetMixin {
     }
 
     _handleWheel(ev) {
+        if (this._outsideCanvas(ev)) {
+            return;
+        }
         if (this._rfbConnectionState !== 'connected') { return; }
         if (this._viewOnly) { return; } // View only, skip mouse events
 
@@ -2291,6 +2314,7 @@ export default class RFB extends EventTargetMixin {
 
         if (this._fbDepth == 24) {
             encs.push(encodings.pseudoEncodingVMwareCursor);
+            encs.push(encodings.pseudoEncodingAlphaCursor);   // VMForge: сглаженные края и тень
             encs.push(encodings.pseudoEncodingCursor);
         }
 
@@ -2703,6 +2727,9 @@ export default class RFB extends EventTargetMixin {
             case encodings.pseudoEncodingCursor:
                 return this._handleCursor();
 
+            case encodings.pseudoEncodingAlphaCursor:
+                return this._handleAlphaCursor();
+
             case encodings.pseudoEncodingQEMUExtendedKeyEvent:
                 this._qemuExtKeyEventSupported = true;
                 return true;
@@ -2879,6 +2906,26 @@ export default class RFB extends EventTargetMixin {
 
         this._updateCursor(rgba, hotx, hoty, w, h);
 
+        return true;
+    }
+
+    // VMForge: курсор с прозрачностью. QEMU присылает его без сжатия: кодировка (Raw) и пиксели BGRA
+    _handleAlphaCursor() {
+        const w = this._FBU.width, h = this._FBU.height;
+        if (this._sock.rQwait("alpha cursor encoding", 4 + w * h * 4)) {
+            return false;
+        }
+        const encoding = this._sock.rQshift32();
+        if (encoding !== encodings.encodingRaw) {
+            return this._fail("Unexpected alpha cursor encoding " + encoding);
+        }
+        const rgba = new Uint8Array(this._sock.rQshiftBytes(w * h * 4));
+        for (let i = 0; i < rgba.length; i += 4) {
+            const b = rgba[i];
+            rgba[i] = rgba[i + 2];
+            rgba[i + 2] = b;
+        }
+        this._updateCursor(rgba, this._FBU.x, this._FBU.y, w, h);
         return true;
     }
 
